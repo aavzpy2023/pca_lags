@@ -166,8 +166,8 @@ Counts are aggregated by hospital and day and contain no patient-level data.
 ## Citation
 
 ```bibtex
-@misc{vinajera2026pcalags,
-  author = {Vinajera Zamora, Andrey and Montejo-Sanchez, Samuel and Arias-Carrasco, Raul},
+@misc{vinajerazamora2026pcalags,
+  author = {Vinajera-Zamora, Andrey and Montejo-Sanchez, Samuel and Arias-Carrasco, Raul},
   title  = {Principal Component Analysis of Environmental Sensor Lags for Forecasting
             Daily Respiratory Emergency Visits: Accuracy and Computational Cost},
   year   = {2026},
@@ -183,7 +183,7 @@ Universidad Tecnológica Metropolitana, Santiago, Chile.
 
 | Author | ORCID |
 |---|---|
-| Andrey Vinajera Zamora | [0000-0002-4922-457X](https://orcid.org/0000-0002-4922-457X) |
+| Andrey Vinajera-Zamora | [0000-0002-4922-457X](https://orcid.org/0000-0002-4922-457X) |
 | Samuel Montejo-Sanchez | [0000-0003-1622-3180](https://orcid.org/0000-0003-1622-3180) |
 | Raul Arias-Carrasco | [0000-0003-1698-9282](https://orcid.org/0000-0003-1698-9282) |
 

@@ -24,7 +24,7 @@
 
 \title{Principal Component Analysis of Environmental Sensor Lags for Forecasting Daily Respiratory Emergency Visits: Accuracy and Computational Cost}
 
-\author{\IEEEauthorblockN{Andrey Vinajera Zamora, Samuel Montejo-Sanchez and Raul Arias-Carrasco}
+\author{\IEEEauthorblockN{Andrey Vinajera-Zamora, Samuel Montejo-Sanchez and Raul Arias-Carrasco}
 \IEEEauthorblockA{\textit{Instituto Universitario de Investigaci\'on y Desarrollo Tecnol\'ogico, Universidad Tecnol\'ogica Metropolitana}, Santiago, Chile\\
 avinajera@utem.cl, smontejo@utem.cl, raul.arias@utem.cl\\
 ORCID: 0000-0002-4922-457X, 0000-0003-1622-3180, 0000-0003-1698-9282}
@@ -172,6 +172,9 @@ The study has limits that bear on its claims. Hyperparameters were chosen on a s
 \section{Conclusion}
 
 PCA of 350 environmental lags improved a Poisson GLM forecaster of daily respiratory emergency visits in \val{nhosp} Santiago hospitals, left tree models and their stacked ensemble no more accurate, and cut training time by \val{fitcut-test2025-pca_0.80}\,\% at 80\,\% retained variance. It did not shorten daily-forecast latency, and model memory followed the selected tree settings rather than the input width. For data streamed from environmental monitoring networks, we recommend $\tau$ between 0.80 and 0.90 when a linear model is used or when retraining cost matters, and the uncompressed lags otherwise. For a new site with less than a year of history, tree models with $\tau=0.80$ are the safer choice. The next step is to test whether a supervised reduction keeps the GLM's gain while recovering the signal that variance ranking discards.
+
+\section*{Data and Code Availability}
+The hospital-day panel, the code and the results are available at \url{https://github.com/aavzpy2023/pca_lags}, with a script that regenerates every table, figure and value of this paper from the stored results.
 
 \section*{Acknowledgments}
 This work was supported in part by ANID FONDECYT Regular No. 1241977, FONDECYT Iniciaci\'on No. 11261195, and ANID CPS-RTC CIA250016 in Chile. The authors used a generative AI assistant (Claude, Anthropic) throughout the manuscript to improve the clarity of the text and to help write parts of the analysis code. All results were produced by that code from the data described in Section~II; the authors designed the study, reviewed the code, the results and the text, and take full responsibility for the content.
