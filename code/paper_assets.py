@@ -286,18 +286,16 @@ def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path):
              & (tr["n_trees"] == tr["full_trees"])]
     ax.plot(x99["mb"], x99["mae"], color=COLORS["xgb"], marker="*", markersize=6, linestyle="none",
             label="XGBoost, 99%")
-    for cond, mk in (("raw", "^"), ("pca_0.80", "v")):
-        ax.plot(glm.loc[cond, "folded_bytes_f32"] / 2**20, glm.loc[cond, "mae_folded_f32"],
-                color=COLORS["glm"], marker=mk, markersize=4, linestyle="none",
-                label=f"Folded GLM{short[cond]}")
     ax.axhline(naive, color="#888888", linewidth=0.8, linestyle=":", label="7-day mean")
     ax.set_xscale("log")
-    ax.set_ylim(4.9, 6.0)
+    # The folded GLM (kilobytes) would stretch the axis and crowd the trees; the caption gives it.
+    ax.set_xlim(0.1, 250)
+    ax.set_ylim(4.95, 5.8)
     ax.set_xlabel("Serialized size (MB), log scale", fontsize=7, color=TEXT)
     ax.set_ylabel("MAE, test 2025", fontsize=7, color=TEXT)
     style(ax)
     ax.tick_params(labelsize=6)
-    fig_.legend(*ax.get_legend_handles_labels(), fontsize=5.5, frameon=False, ncol=4,
+    fig_.legend(*ax.get_legend_handles_labels(), fontsize=5.5, frameon=False, ncol=3,
                 loc="upper center")
     fig_.tight_layout(rect=(0, 0, 1, 0.82), pad=0.3)
     fig_.savefig(fig / "ieee_compress.pdf")
