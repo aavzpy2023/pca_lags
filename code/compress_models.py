@@ -12,7 +12,9 @@ of the same fold in predictions/. Two reductions, both exact or retraining-free:
   and the first n rounds of XGBoost a valid (under-fitted) booster; MAE and serialized size
   are recorded for a grid of n.
 
-Writes glm_fold.csv and truncation.csv in --out.
+Writes glm_fold.csv and truncation.csv in --out. With --export DIR it instead writes a
+folder for edge_benchmark.py with truncated forests, folded GLMs (.npz, measured by
+measure_folded.py without scikit-learn) and the full models they come from.
 """
 
 import argparse
@@ -137,6 +139,50 @@ def run_trees(models: Path, stem: str, X: pd.DataFrame, y: np.ndarray) -> list[d
     return rows
 
 
+def save_folded(folded: dict, X: pd.DataFrame, ref: np.ndarray, path: Path) -> np.ndarray:
+    """Flat arrays for measure_folded.py, which loads them with NumPy alone.
+
+    Returns the input matrix in the column order of the arrays: the numeric inputs, then
+    the hospital code as the last column.
+    """
+    cols = [c for b in folded["blocks"] for c in b["cols"]]
+    codes = np.array(sorted(folded["hospital"]), dtype=float)
+    np.savez(path, const=folded["const"],
+             median=np.concatenate([b["median"] for b in folded["blocks"]]),
+             weight=np.concatenate([b["w"] for b in folded["blocks"]]),
+             log=np.concatenate([np.full(len(b["cols"]), b["log"]) for b in folded["blocks"]]),
+             codes=codes, offsets=np.array([folded["hospital"][c] for c in sorted(folded["hospital"])]),
+             cols=np.array(cols), ref=ref)
+    return np.column_stack([X[cols].to_numpy(float), X["hospital_code"].to_numpy(float)])
+
+
+def export_bundle(models: Path, stem: str, x_name: str, X: pd.DataFrame, out: Path,
+                  rf_trees=(10, 50), refs=("raw_glm", "raw_rf", "pca_0.99_xgb"),
+                  folded=("raw", "pca_0.80")):
+    """Folder for edge_benchmark.py: truncated forests, folded GLMs and reference models."""
+    import shutil
+
+    mdir = out / "models"
+    mdir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(models / x_name, mdir)
+    for ref in refs:
+        shutil.copy(models / f"{stem}_{ref}.joblib", mdir)
+    rf = joblib.load(models / f"{stem}_raw_rf.joblib")
+    for n in rf_trees:
+        sub = copy.deepcopy(rf)
+        est = sub.named_steps["model"]
+        est.estimators_, est.n_estimators = est.estimators_[:n], n
+        joblib.dump(sub, mdir / f"{stem}_raw_rf{n}.joblib")
+    for cond in folded:
+        pipe = joblib.load(models / f"{stem}_{cond}_glm.joblib")
+        Xf = save_folded(fold_glm(pipe), X, pipe.predict(X), mdir / f"{stem}_{cond}_glmfold.npz")
+    np.save(mdir / x_name.replace("X_test_", "X_fold_").replace(".joblib", ".npy"), Xf)
+    for f in ("edge_benchmark.py", "measure_inference.py", "measure_folded.py",
+              "requirements-edge.txt"):
+        shutil.copy(CODE_DIR / f, out)
+    print(f"bundle -> {out}: " + ", ".join(sorted(m.name for m in mdir.iterdir())))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--results", type=Path, default=CODE_DIR / "results_paper")
@@ -144,10 +190,16 @@ def main():
     p.add_argument("--fold", default="test2025")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", type=Path, default=CODE_DIR / "results_compress")
+    p.add_argument("--export", type=Path, metavar="DIR",
+                   help="only write a folder of reduced models for edge_benchmark.py")
     args = p.parse_args()
     models = args.results / "models"
     stem = f"{args.experiment}_{args.fold}_s{args.seed}"
-    X = joblib.load(models / f"X_test_{args.experiment}_{args.fold}.joblib")
+    x_name = f"X_test_{args.experiment}_{args.fold}.joblib"
+    X = joblib.load(models / x_name)
+    if args.export:
+        export_bundle(models, stem, x_name, X, args.export)
+        return
     preds = pd.read_csv(args.results / "predictions" / f"{args.experiment}_{args.fold}.csv")
     # Every (seed, condition, model) block of the long table lists the test rows in X order.
     one = preds[(preds["seed"] == args.seed) & (preds["condition"] == "raw")

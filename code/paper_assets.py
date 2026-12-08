@@ -233,6 +233,18 @@ def edge_assets(vals: Values, edge: Path, out: Path):
     (out / "ieee_edge.tex").write_text("\n".join(lines + [BOTTOM]) + "\n")
 
 
+def edge_compress_assets(vals: Values, edge: Path):
+    """Laptop measurements of the reduced models (compress_models.py --export), one thread."""
+    raw = pd.read_csv(edge / "edge_raw.csv")
+    one = raw[raw["threads"] == 1].groupby(["condition", "model"]).median(numeric_only=True)
+    for (cond, model), r in one.iterrows():
+        key = f"ec-{cond}-{model}"
+        vals[f"{key}-lat"] = f(r["infer_day_median_ms"], 2 if r["infer_day_median_ms"] < 1 else 1)
+        vals[f"{key}-load"] = f(r["ram_model_loaded_mb"], 1)
+        vals[f"{key}-proc"] = f(r["ram_process_peak_mb"], 0)
+    vals["ecfolddiff"] = sci(raw["max_abs_diff_vs_pipeline"].max())
+
+
 def sci(x: float) -> str:
     mant, exp = f"{x:.1e}".split("e")
     return rf"${mant}\times10^{{{int(exp)}}}$"
@@ -421,6 +433,8 @@ def main():
     p.add_argument("--tune", type=Path, default=CODE_DIR / "results_tune")
     p.add_argument("--edge", type=Path, default=CODE_DIR / "results_edge")
     p.add_argument("--compress", type=Path, default=CODE_DIR / "results_compress")
+    p.add_argument("--edge-compress", type=Path, default=CODE_DIR / "results_edge_compress",
+                   help="laptop measurements of the reduced models")
     p.add_argument("--robust", type=Path, default=CODE_DIR / "results_ar",
                    help="default-hyperparameter run, reported as a robustness check")
     p.add_argument("--panel", type=Path, default=CODE_DIR / "panel_hospital_daily.csv")
@@ -454,6 +468,8 @@ def main():
         print(f"no small-data results in {args.small}")
     if (args.edge / "edge_raw.csv").exists():
         edge_assets(vals, args.edge, args.tab)
+    if (args.edge_compress / "edge_raw.csv").exists():
+        edge_compress_assets(vals, args.edge_compress)
     else:
         print(f"no edge measurements in {args.edge}")
     if (args.compress / "truncation.csv").exists():

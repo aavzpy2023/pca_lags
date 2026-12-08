@@ -79,6 +79,7 @@ pca_lags/
     ├── measure_inference.py       # latency and memory of one saved model
     ├── edge_benchmark.py          # the same measurements on another machine
     ├── compress_models.py         # folded GLM and truncated forests, no refitting
+    ├── measure_folded.py          # latency and memory of a folded GLM, NumPy only
     ├── paper_assets.py            # every table, figure and number of the paper
     ├── report_assets.py           # shared plotting helpers
     ├── extract_data.py            # how the panel was built (needs a local database)
@@ -146,6 +147,10 @@ python edge_benchmark.py models/ --threads 1,2,4 --rounds 3
 
 Each model and thread count runs in a fresh process, three rounds in random order; copy the
 resulting `results_edge/` back into `code/`.
+
+For the reduced models, `python compress_models.py --export <dir>` writes a ready folder
+(truncated forests, folded GLMs, reference models and scripts); run the same command there
+with `--out results_edge_compress` and copy that folder back into `code/`.
 
 **Tested environment:** Python 3.14.6, scikit-learn 1.9.1, XGBoost 3.4.1, NumPy 2.5.5,
 pandas 3.1.2, SciPy 1.18.1, Matplotlib 3.11.2 (Linux). Laptop measurements: Python 3.12.0

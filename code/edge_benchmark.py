@@ -4,6 +4,8 @@ Copy to the target machine: this file, measure_inference.py, requirements-edge.t
 folder with the *.joblib models plus the X_test_*.joblib written by pca_pipeline.py with
 --keep-models FOLD:SEED. Then:
   python edge_benchmark.py <models_dir> --threads 1,2,4 --rounds 3
+For reduced models, compress_models.py --export writes a ready folder (scripts included);
+its folded GLMs (.npz) run through measure_folded.py, which needs only NumPy and psutil.
 
 Every (model, threads) pair runs in a fresh process (measure_inference.py), as on the
 server. Rounds visit the pairs in a new random order each time, so thermal throttling or
@@ -29,7 +31,7 @@ import psutil
 
 CODE_DIR = Path(__file__).resolve().parent
 NAME = re.compile(r"(?P<experiment>[a-z]+)_(?P<fold>.+?)_s(?P<seed>\d+)_"
-                  r"(?P<condition>raw|pca_[\d.]+)_(?P<model>.+)\.joblib")
+                  r"(?P<condition>raw|pca_[\d.]+)_(?P<model>.+)\.(?:joblib|npz)")
 
 
 def machine_info() -> dict:
@@ -64,10 +66,14 @@ def main():
     args = p.parse_args()
 
     x_paths = sorted(args.models_dir.glob("X_test_*.joblib"))
-    models = sorted(m for m in args.models_dir.glob("*.joblib") if NAME.fullmatch(m.name))
+    models = sorted(m for m in args.models_dir.glob("*.*") if NAME.fullmatch(m.name))
     if len(x_paths) != 1 or not models:
         raise SystemExit(f"need one X_test_*.joblib and model files in {args.models_dir}")
     x_path = x_paths[0]
+    # Folded GLMs (.npz) are measured without scikit-learn, on the matrix saved next to them.
+    x_fold = args.models_dir / x_path.name.replace("X_test_", "X_fold_").replace(".joblib", ".npy")
+    if any(m.suffix == ".npz" for m in models) and not x_fold.exists():
+        raise SystemExit(f"folded models need {x_fold.name} (compress_models.py --export)")
     threads = [int(t) for t in args.threads.split(",")]
     args.out.mkdir(parents=True, exist_ok=True)
     info = machine_info()
@@ -82,9 +88,11 @@ def main():
             model, t = pairs[i]
             time.sleep(args.pause)
             load_before = os.getloadavg()[0]
+            script, x = (("measure_folded.py", x_fold) if model.suffix == ".npz"
+                         else ("measure_inference.py", x_path))
             out = subprocess.run(
-                [sys.executable, str(CODE_DIR / "measure_inference.py"), str(model),
-                 str(x_path), "--repeats", str(args.repeats), "--day-rows",
+                [sys.executable, str(CODE_DIR / script), str(model),
+                 str(x), "--repeats", str(args.repeats), "--day-rows",
                  str(args.day_rows), "--threads", str(t)],
                 capture_output=True, text=True, check=True)
             freq = psutil.cpu_freq()
