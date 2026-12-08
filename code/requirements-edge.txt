@@ -1,0 +1,9 @@
+# Exact versions of the server run: models saved with joblib only load reliably with these.
+numpy==2.5.5
+pandas==3.1.2
+scikit-learn==1.9.1
+scipy==1.18.1
+xgboost==3.4.1
+joblib==1.6.0
+psutil==7.2.2
+threadpoolctl==3.8.0

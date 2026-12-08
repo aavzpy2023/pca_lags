@@ -1,0 +1,182 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+
+% Every number comes from code/paper_assets.py; a missing one prints in red.
+\newcommand{\defval}[2]{\expandafter\def\csname val@#1\endcsname{#2}}
+\newcommand{\val}[1]{\ifcsname val@#1\endcsname\csname val@#1\endcsname\else\textcolor{red}{[VALUE: \texttt{\detokenize{#1}}]}\fi}
+\newcommand{\placeholder}[1]{\textcolor{red}{[#1]}}
+\input{secciones/tablas/ieee_values}
+
+% Rows of a generated table inside a tabular (same primitive as the course report).
+\makeatletter
+\newcommand{\tablerows}[1]{\@@input #1 }
+\makeatother
+
+\begin{document}
+
+\title{Principal Component Compression of Environmental Sensor Lags for Forecasting Daily Respiratory Emergency Visits: Accuracy and Computational Cost}
+
+\author{\IEEEauthorblockN{Andrey Vinajera Zamora, Samuel Montejo-Sanchez and Raul Arias-Carrasco}
+\IEEEauthorblockA{\textit{Instituto Universitario de Investigaci\'on y Desarrollo Tecnol\'ogico, Universidad Tecnol\'ogica Metropolitana}, Santiago, Chile\\
+avinajera@utem.cl, smontejo@utem.cl, raul.arias@utem.cl\\
+ORCID: 0000-0002-4922-457X, 0000-0003-1622-3180, 0000-0003-1698-9282}
+}
+
+\maketitle
+
+\begin{abstract}
+Forecasting respiratory emergency visits from air-quality and weather monitoring networks requires many highly correlated lagged readings. We tested whether principal component analysis (PCA) of 350 lagged environmental readings improves the accuracy or lowers the computational cost of forecasts for \val{nhosp} public hospitals of Santiago, Chile, in 2022--2025. A Poisson generalized linear model (GLM), a random forest, XGBoost and their stacked ensemble, all with lagged visit counts, were compared without PCA and with PCA retaining 80 to 99 percent of the variance. Hyperparameters were chosen on a development year; test years were 2024 and 2025, with three seeds and a day-level paired bootstrap. Every model beat a 7-day moving average; the best reached a mean absolute error of \val{bestmae-test2025} visits per hospital-day in 2025 against \val{mae-test2025-raw-naive_ma7}. PCA lowered the error of the GLM in both test years, from \val{mae-test2025-raw-glm} to \val{mae-test2025-pca_0.80-glm} in 2025 with 80 percent of the variance retained, but did not lower that of the tree models, and retaining 99 percent raised it. With 80 percent retained, no model lost accuracy consistently, training time fell by \val{fitcut-test2025-pca_0.80} percent and the peak memory of prediction by \val{peakcut-test2025-pca_0.80} percent. Daily-forecast latency did not change. With one year of training or less, PCA also lowered the error of the tree models at several training sizes, while the GLM became unstable below 160 days. On a 15~W laptop processor every model forecast a day in under \val{elatmax}~ms.
+\end{abstract}
+
+\begin{IEEEkeywords}
+dimensionality reduction, emergency department forecasting, air quality monitoring, edge computing, eHealth
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Respiratory emergency visits in the Santiago Metropolitan Region peak every winter, and in Santiago they have been associated with fine particulate matter, with visits for pneumonia among children rising with particulate levels~\cite{ilabaca1999}. In Brazil and in Lima, fine particles have also been associated with respiratory hospital admissions and asthma emergency visits~\cite{requia2023,vu2021}. The effect of an exposure is spread over several following days, which epidemiology models with distributed-lag structures~\cite{gasparrini2010,requia2023}. A forecaster that is not told the shape of that lag structure has to receive each variable at many lags. In this study that means 10 meteorological variables at 28 lags and 5 pollutants at 14 lags: 350 inputs per hospital and day, fed by the public air-quality and weather station networks. Internet of Things (IoT) sensing can extend such networks in space and time, with the strongest evidence for air quality and fine particles~\cite{nishan2026}. Urban deployments already measure the same pollutants and weather variables through edge, fog and cloud layers~\cite{martinez2026}.
+
+These inputs are redundant. Mean temperature correlates with itself at consecutive lags, and the condition number of the correlation matrix of the 350 lags is about $1.4\times10^{5}$ in the 2022--2024 training data. Redundant inputs lengthen training and enlarge the data a forecasting service must hold, which matters when the model has to be retrained as new readings arrive or deployed on modest hardware near the data source, as in IoT and edge settings. Machine learning on IoT data is already used for health prediction~\cite{aldahiri2021}, and inference on the device avoids the transmission delays and bandwidth limits of the cloud~\cite{heydari2025}. The smallest devices, however, cannot hold models designed for cloud platforms~\cite{lin2023}, so the size and cost of a model decide where it can run.
+
+Daily emergency demand has been forecast with meteorological and calendar inputs~\cite{sudarshan2021}, with attention networks that weigh exogenous variables~\cite{alvarezchaves2024}, and, for respiratory causes, with health, environmental and geospatial data~\cite{arias2023}. When the number of inputs grows, these studies select variables~\cite{tuominen2022} or reduce dimension. In~\cite{zhang2022}, kernel PCA of calendar and weather inputs gave better daily arrival forecasts when preceded by variable selection than when applied to all inputs. Two questions remain open in this literature. PCA ranks directions by the variance of the inputs, not by their relation to the outcome, so discarding low-variance components can remove predictive signal~\cite{jolliffe2002,hastie2009}. Whether it helps therefore depends on the model that receives the components, which a single-model study cannot show. And the computational benefit of compression is usually assumed rather than measured.
+
+We compared four model families with and without PCA of the environmental lags, on \val{nhosp} hospitals and two post-pandemic test years, and measured accuracy and cost in the same experiment. The contributions are:
+\begin{itemize}
+\item a leakage-free comparison of a Poisson GLM, a random forest, XGBoost and their stacked ensemble under five PCA conditions, with hyperparameters selected per condition on a separate development year and naive forecasts as the reference;
+\item evidence that PCA lowered the error of the linear model in both test years but not that of the tree models, which with 80\,\% retained variance instead trained faster and needed less memory to predict, at no consistent loss of accuracy;
+\item measurements of training time, model memory and daily-forecast latency on a 24-core server and on a 15\,W laptop processor;
+\item a test with 10 to 365 training days, in which PCA lowered the error of the tree models at several sizes up to one year and the GLM needed a full year of history.
+\end{itemize}
+
+\section{Data and Methods}
+
+\subsection{Data}
+The unit of analysis is the hospital-day. We included the \val{nhosp} hospitals of the Santiago Metropolitan Region that report daily emergency visits for respiratory causes (ICD-10 J00--J98) to the Department of Health Statistics and Information (DEIS, \url{https://analiticadeis.minsal.cl/urgencias/}) on at least 90\,\% of the days of 2022--2025. Air quality came from the National Air Quality Information System (SINCA, \url{https://sinca.mma.gob.cl}) and weather from the Chilean Meteorological Office. Each hospital received the daily readings of its commune (\val{ncommunes} communes), measured in the commune, interpolated from stations within 20~km, extrapolated from the three nearest stations, or taken from a modelled series. The analysis uses 2022--2025 only: in 2020--2021 the COVID-19 pandemic cut respiratory visits to between a quarter and a third of their usual level and removed the winter peak, breaking the relation the models have to learn. Mean daily visits per hospital were \val{meany-test2024} in 2024 and \val{meany-test2025} in 2025.
+
+\subsection{Inputs}
+The target is the daily count of respiratory visits of each hospital. The environmental block contains mean, maximum and minimum temperature, humidity, precipitation, wind speed, pressure, gusts, radiation and cloud cover at lags 1--28, and PM\textsubscript{2.5}, PM\textsubscript{10}, O\textsubscript{3}, NO\textsubscript{2} and CO at lags 1--14 (350 columns). No same-day value is used, so the forecast for day $t$ needs only data available at the close of day $t-1$. Missing environmental values were imputed with the training median. Outside the environmental block, every model received 12 autoregressive inputs: the visit counts of the same hospital at lags 1--7, 14, 21 and 28 and their means over the previous 7 and 28 days, all transformed as $\log(1+y)$. The models also received calendar variables (month, day of month, day of week, holiday), two annual harmonics of the day of year, the lagged 7-day mean of COVID-19 visits and a one-hot hospital identifier, for \val{ncols-test2025-raw} columns in total.
+
+\subsection{PCA conditions}
+Within each training set, the environmental block was standardized and projected onto its principal components~\cite{jolliffe2016}. The PCA is joint: one decomposition over meteorological and pollutant lags, so a component can combine cold weather and high pollution, which tend to coincide in the Santiago winter. We compared five conditions: no PCA, and PCA retaining the smallest number of components $k$ that explains a fraction $\tau\in\{0.80, 0.90, 0.95, 0.99\}$ of the variance~\cite{jolliffe2002}. The other inputs passed unchanged, and standardization was applied in the no-PCA condition too, so that the projection is the only difference between conditions. As a reference that does not depend on $\tau$, Horn's parallel analysis retained components whose eigenvalue exceeded the 95th percentile of the eigenvalues obtained after permuting each column independently 100 times~\cite{horn1965,glorfeld1995}. Preprocessing and models form one scikit-learn pipeline~\cite{pedregosa2011}, so means, deviations and loadings are estimated on training data only, which avoids leakage from the test data~\cite{kapoor2023}.
+
+\subsection{Models}
+Three naive forecasts served as references: the count of the previous day, the count of the same weekday one week earlier, and the mean of the previous 7 days. The learned models were a Poisson GLM with an $L_2$ penalty, a random forest (RF) with 500 trees~\cite{breiman2001}, XGBoost with a Poisson objective~\cite{chen2016}, and a stacked ensemble whose Ridge meta-model ($\alpha=1$) combines out-of-fold predictions of the three base models~\cite{wolpert1992}. The out-of-fold predictions come from five contiguous date blocks; training rows within 28 days of a validation block were removed, because they share most of their lagged inputs with it~\cite{roberts2017,bergmeir2012}.
+
+\subsection{Hyperparameter selection and validation design}
+Hyperparameters were selected on a development split (training 2022, validation 2023) and then frozen; neither test year took part in the selection. Each PCA condition had its own search, because the best tree settings depend on how many columns the model receives. The search tried \val{nconfigs} random configurations for RF (fraction of features per split, minimum leaf size, maximum depth) and for XGBoost (depth, learning rate, minimum child weight, row and column subsampling, $L_2$ penalty). The same configurations were tried in every condition, and the GLM penalty took \val{nalphas} values between $10^{-5}$ and $10$. XGBoost's number of trees was set by early stopping on the validation year (patience 100, at most 3\,000 trees). The criterion was the mean absolute error (MAE).
+
+The main experiment used out-of-sample tests~\cite{tashman2000} on an expanding post-pandemic window: training 2022--2023 (\val{ntrain-test2024} rows) and test 2024 (\val{ntest-test2024} rows), and training 2022--2024 (\val{ntrain-test2025} rows) and test 2025 (\val{ntest-test2025} rows). A second experiment isolated the amount of training data: it kept the test year at 2025 and trained on $N\in\{10, 20, 40, 80, 160, 365\}$ days drawn at random from 2024, with all hospitals of each drawn day; each seed drew different days. The tree settings stayed frozen, but the GLM penalty selected on two full years did not transfer: with fewer rows than columns, the log link extrapolated to counts of thousands of visits on test days unlike the drawn ones. In this experiment the GLM penalty was therefore chosen within each training set, over \val{ninneralphas} values between $10^{-5}$ and $10^{3}$, by the mean MAE on the five purged date blocks of the stacked ensemble, with the preprocessing refitted on each inner training part.
+
+\subsection{Accuracy, uncertainty and cost}
+Accuracy is reported as MAE and root mean squared error (RMSE) in visits per hospital-day. Each configuration was fitted with three seeds (42, 123 and 2025). For each seed, the PCA-minus-no-PCA difference in MAE was assessed with a paired bootstrap of 1\,000 replicates that resamples whole days, because the hospitals of one day share the same weather~\cite{davison1997}. A difference is called consistent when its 95\,\% percentile interval excludes zero in all three seeds. The same bootstrap compared each model with the 7-day mean.
+
+Training time is the wall-clock time of the full pipeline, including PCA and the internal folds of the stacked ensemble, with 24 processes. For inference, each fitted model was saved, loaded in a fresh process, and timed over 50 predictions of one day (one row per hospital, the operational use); we report the median. Memory is the increase of the resident set size when the model is loaded and the peak increase while predicting a full test year, sampled every millisecond. Thread pools (joblib, OpenMP, BLAS) were limited to one thread unless stated otherwise. The server has two Intel Xeon E5-2695 v2 processors (24 physical cores) and 250\,GB of RAM, and runs Python 3.14.6, scikit-learn 1.9.1, XGBoost 3.4.1, NumPy 2.5.5 and pandas 3.1.2. The 2025 models of seed 42 were also measured on a laptop with an Intel Core i3-8145U (2 cores, 4 threads, 15\,W TDP) and 16\,GB of RAM, with the same library versions under Python \val{edgepython}, at one, two and four threads. Every model and thread count was measured in three rounds, each in a new random order, and we report the median over rounds.
+
+\section{Results}
+
+\subsection{Structure of the environmental block}
+The first principal component explains \val{pcone-test2025}\,\% of the variance of the 350 lags in the 2022--2024 training data, and the first five explain \val{pcfive-test2025}\,\% (Fig.~\ref{fig:variance}). Retaining 80, 90, 95 and 99\,\% of the variance takes \val{k-test2025-0.80}, \val{k-test2025-0.90}, \val{k-test2025-0.95} and \val{k-test2025-0.99} components. Parallel analysis retains \val{horn-test2025} components (\val{hornshare-test2025}\,\% of the variance), close to the $\tau=0.80$ condition. Because consecutive days and hospitals of the same day are not independent rows, the permutation reference is optimistic, and this $k$ is better read as an upper bound. The first component loads with the same sign on radiation, temperatures and gusts, a thermal and seasonal axis; the second is almost entirely atmospheric pressure.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/ieee_variance.pdf}
+\caption{Cumulative variance explained by the principal components of the 350 standardized environmental lags, in each training set (logarithmic horizontal axis). Dotted lines: variance thresholds $\tau$ evaluated. Stars: components retained by Horn's parallel analysis.}
+\label{fig:variance}
+\end{figure}
+
+\subsection{Accuracy}
+Every learned model beat the 7-day mean in both test years (Table~\ref{tab:accuracy}). In 2025 the MAE of the 7-day mean was \val{mae-test2025-raw-naive_ma7} visits per hospital-day, and that of the best model (\val{bestmodel-test2025}) was \val{bestmae-test2025}, \val{bestgain-test2025}\,\% lower. The advantage of every model over the 7-day mean was consistent in all three seeds, under every PCA condition and in both years, and so was the disadvantage of the previous-day and same-weekday forecasts.
+
+\begin{table*}[t]
+\centering
+\caption{MAE (visits per hospital-day) by test year, PCA condition and model}
+\label{tab:accuracy}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{l cccc cccc}
+\toprule
+ & \multicolumn{4}{c}{\textbf{Test 2024} (training 2022--2023)} & \multicolumn{4}{c}{\textbf{Test 2025} (training 2022--2024)} \\
+\cmidrule(lr){2-5}\cmidrule(l){6-9}
+\textbf{Condition} & GLM & RF & XGBoost & Stacking & GLM & RF & XGBoost & Stacking \\
+\midrule
+\tablerows{secciones/tablas/ieee_accuracy.tex}
+\end{tabular}
+\\[2pt]
+\parbox{\textwidth}{\footnotesize Mean of three seeds. Bold: lowest MAE of each test year. $^{+}$/$^{-}$: PCA lowers/raises the MAE relative to no PCA, with the 95\,\% day-level bootstrap interval of the difference excluding zero in all three seeds. Bottom rows: naive forecasts, identical for all models.}
+\end{table*}
+
+PCA lowered the error of the GLM and did not lower that of the tree models (Fig.~\ref{fig:delta}). In 2024 the GLM went from \val{mae-test2024-raw-glm} without PCA to \val{mae-test2024-pca_0.80-glm} with $\tau=0.80$ (\val{dmaepct-test2024-pca_0.80-glm}\,\%), and the decrease was consistent in all three seeds at every $\tau$. In 2025 it went from \val{mae-test2025-raw-glm} to \val{mae-test2025-pca_0.80-glm} (\val{dmaepct-test2025-pca_0.80-glm}\,\%), consistently for $\tau$ up to 0.95; at $\tau=0.99$ the search had selected the same penalty as without PCA, and the error did not change. In both years, the smaller the retained variance, the larger the gain of the GLM. For RF and XGBoost, $\tau=0.80$ and $0.90$ left the MAE within \val{treemax-test2024} (2024) and \val{treemax-test2025} (2025) visits of the no-PCA value, with no consistent difference. At $\tau=0.99$ the MAE rose consistently for both models in both years (for example, XGBoost in 2024: \val{dmae-test2024-pca_0.99-xgb}), and at $\tau=0.95$ for RF in 2024 and XGBoost in 2025. The stacked ensemble had no consistent loss under any condition and one consistent gain ($\tau=0.90$ in 2025, \val{dmae-test2025-pca_0.90-stack_ridge}). RMSE identified the same best model and condition in each year and the same monotone gain of the GLM.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/ieee_delta.pdf}
+\caption{Change in MAE when the environmental lags are replaced by principal components, by retained variance and model. Negative values mean PCA lowered the error. Points: mean over three seeds of the seed-paired difference; bars: $\pm$1 standard deviation (SD) over seeds.}
+\label{fig:delta}
+\end{figure}
+
+The tuning results anticipated this split. On the 2023 validation year, PCA with $\tau=0.80$ lowered the best GLM error from \val{valmae-raw-glm} to \val{valmae-pca_0.80-glm}, whereas RF and XGBoost moved by less than 0.07 (\val{valmae-raw-rf} to \val{valmae-pca_0.80-rf} and \val{valmae-raw-xgb} to \val{valmae-pca_0.80-xgb}). The selected GLM penalty also changed with the input: $\alpha=\val{alpha-raw}$ without PCA against $\alpha=\val{alpha-pca_0.80}$ with $\tau=0.80$, so the uncompressed lags needed a penalty two orders of magnitude stronger. In a run with fixed default hyperparameters (RF and XGBoost only), PCA did not lower the tree error either: the change in MAE with $\tau=0.80$ was \val{rdmae-test2025-pca_0.80-xgb} for XGBoost and \val{rdmae-test2025-pca_0.80-rf} for RF in 2025.
+
+\subsection{Amount of training data}
+With little history, PCA helped the tree models, and the GLM failed (Fig.~\ref{fig:small}). With 20 training days, $\tau=0.80$ lowered the MAE of RF from \val{smae-d20-raw-rf} to \val{smae-d20-pca_0.80-rf} and that of XGBoost from \val{smae-d20-raw-xgb} to \val{smae-d20-pca_0.80-xgb}, consistently in all three seeds. The gain at $\tau=0.80$ was also consistent for at least one tree model at 80, 160 and 365 days, but not at 10 or 40, whereas with two or three years of training the same condition left the tree models unchanged. With 10 and 20 days no tree model did better than the 7-day mean; without PCA, RF beat it consistently from 80 days and XGBoost from 160.
+
+The GLM did not cope with short histories. With 80 days or fewer, some seeds produced errors up to the order of \val{sglmmax} visits, even with the penalty chosen within each training set. We attribute this to the log link extrapolating on test days unlike any drawn day. The stacked ensemble, which contains the GLM, inherited these errors. With 160 days the GLM was stable but worse than the 7-day mean. With 365 days, PCA at $\tau=0.80$ lowered its MAE from \val{smae-d365-raw-glm} to \val{smae-d365-pca_0.80-glm} (\val{sdmaepct-d365-pca_0.80-glm}\,\%), a larger relative gain than with three years of training (\val{dmaepct-test2025-pca_0.80-glm}\,\%).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/ieee_small.pdf}
+\caption{MAE in 2025 of RF and XGBoost as a function of the number of training days drawn at random from 2024, without PCA and with three PCA conditions (logarithmic horizontal axis). Points: mean of three seeds, each drawing different days; bars: $\pm$1 SD. Dashed line: 7-day mean forecast. The GLM and the stacked ensemble are not shown because the GLM diverged for some seeds with 80 days or fewer.}
+\label{fig:small}
+\end{figure}
+
+\subsection{Computational cost}
+PCA shortened training under every condition, most at $\tau=0.80$ (Table~\ref{tab:cost}). For the 2025 models, the full pipeline took \val{fit-test2025-raw}~s without PCA and \val{fit-test2025-pca_0.80}~s with $\tau=0.80$ (\val{fitcut-test2025-pca_0.80}\,\% less). Tree fitting evaluates candidate splits on every column, so its time grows with the input width. Part of the reduction also comes from the selected settings: for $\tau=0.80$ the search chose fewer XGBoost trees and a smaller fraction of features per split for RF. The peak memory of predicting a full year fell from \val{peakavg-test2025-raw} to \val{peakavg-test2025-pca_0.80}~MB, because the matrix the model receives shrinks.
+
+The memory of the loaded model and the latency of a daily forecast did not follow the input width. The loaded RF occupied \val{ramload-test2025-raw-rf}~MB without PCA and \val{ramload-test2025-pca_0.80-rf}~MB with $\tau=0.80$, because the search selected a smaller minimum leaf size and a greater maximum depth for that condition. A forest's size is set by its number of nodes, which depends on the training rows and these settings, not on the number of columns. One-day forecasts took \val{lat-test2025-raw-glm}~ms with the GLM, \val{lat-test2025-raw-rf}~ms with RF and \val{lat-test2025-raw-xgb}~ms with XGBoost without PCA, and similar times with PCA, even for the larger forest. With 24 threads, the one-day forecast of RF took \val{latmany-test2025-raw-rf}~ms: for 24 rows, coordinating threads costs more than it saves.
+
+\begin{table*}[t]
+\centering
+\caption{Computational cost of the 2025 models (training 2022--2024) on the server}
+\label{tab:cost}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{l r r r rrrr rrrr}
+\toprule
+ & & & & \multicolumn{4}{c}{\textbf{Loaded model (MB)}} & \multicolumn{4}{c}{\textbf{One-day latency, 1 thread (ms)}} \\
+\cmidrule(lr){5-8}\cmidrule(l){9-12}
+\textbf{Condition} & $k$ & \textbf{Training (s)} & \textbf{Peak pred. (MB)} & GLM & RF & XGB & Stack & GLM & RF & XGB & Stack \\
+\midrule
+\tablerows{secciones/tablas/ieee_cost.tex}
+\end{tabular}
+\\[2pt]
+\parbox{\textwidth}{\footnotesize Mean of three seeds. $k$: environmental columns the models receive. Training: wall-clock time of the full pipeline (PCA and the stacked ensemble with its internal folds) with 24 processes. Peak pred.: peak memory increase while predicting the full test year, mean of the four models. Latency: median of 50 one-day forecasts (one row per hospital).}
+\end{table*}
+
+On the laptop, no model and condition took more than \val{elatmax}~ms for a one-day forecast with one thread: without PCA, \val{elat-raw-glm-t1}~ms with the GLM, \val{elat-raw-xgb-t1}~ms with XGBoost and \val{elat-raw-rf-t1}~ms with RF. These times are below the server's, which we attribute to the laptop's newer cores, running at about \val{emhz}~GHz during the measurements. As on the server, PCA did not change latency, and more threads made it longer (RF without PCA: \val{elat-raw-rf-t2}~ms with two threads). The largest process, \val{eprocmaxmodel}, peaked at \val{eprocmax}~MB including the interpreter and libraries. The latency of a model differed between its slowest and fastest round by a median of \val{espread}\,\%.
+
+\section{Discussion}
+
+The two model families responded to PCA in opposite ways, which we attribute to how each handles correlated inputs. A penalized GLM spreads its coefficients across 350 near-collinear lags and needs a strong penalty to stay stable, and that penalty also shrinks the weights of informative directions. On a few uncorrelated components it can use a weak penalty, as the selected $\alpha$ values suggest. Trees choose one column per split and are indifferent to collinearity, so compression gives them nothing to fix, and at $\tau=0.99$ the extra low-variance components only add candidate splits. Because PCA is unsupervised, the direction that matters for the visits need not carry much environmental variance~\cite{jolliffe2002}; a supervised reduction such as partial least squares could retain more signal, and we did not test it.
+
+For a forecasting service fed by monitoring stations, the gain from PCA is in retraining, not in serving. With $\tau=0.80$, the full pipeline trained in \val{fitcut-test2025-pca_0.80}\,\% less time at no consistent loss of accuracy for any model, which matters when models are refitted as new readings arrive. Serving cost was set by the model family: XGBoost and the GLM were smaller and faster than RF, and a single thread was the fastest option for a daily forecast. On a 15\,W laptop processor, every model produced the daily forecast of all hospitals in under \val{elatmax}~ms and \val{eprocmax}~MB, so for a forecast issued once a day the serving cost does not constrain the choice of model or of $\tau$. These models need hundreds of megabytes, more than the microcontrollers targeted by tiny machine learning offer~\cite{lin2023}; they fit instead a gateway or low-power computer at the hospital or the monitoring network.
+
+The autoregressive inputs carry most of the predictive signal. The best model improved on the 7-day mean by only \val{bestgain-test2024}\,\% in 2024 and \val{bestgain-test2025}\,\% in 2025, which bounds what any treatment of the environmental block can add to a forecast that already sees recent demand.
+
+The study has limits that bear on its claims. Hyperparameters were chosen on a single development year, 2022 to 2023, and a year with a different epidemic season could favour other settings. All hospitals of a commune share the same environmental rows, which weights those communes more in the PCA. The cost measurements come from two machines and one software stack. The amount-of-data effect is isolated for one pair of years (training 2024, test 2025).
+
+\section{Conclusion}
+
+PCA of 350 environmental lags improved a Poisson GLM forecaster of daily respiratory emergency visits in \val{nhosp} Santiago hospitals, left tree models and their stacked ensemble no more accurate, and cut training time by \val{fitcut-test2025-pca_0.80}\,\% at 80\,\% retained variance. It did not shorten daily-forecast latency, and model memory followed the selected tree settings rather than the input width. For data streamed from environmental monitoring networks, we recommend $\tau$ between 0.80 and 0.90 when a linear model is used or when retraining cost matters, and the uncompressed lags otherwise. For a new site with less than a year of history, tree models with $\tau=0.80$ are the safer choice. The next step is to test whether a supervised reduction keeps the GLM's gain while recovering the signal that variance ranking discards.
+
+\section*{Acknowledgments}
+This work was supported in part by ANID FONDECYT Regular No. 1241977, FONDECYT Iniciaci\'on No. 11261195, and ANID CPS-RTC CIA250016 in Chile. The authors used a generative AI assistant (Claude, Anthropic) throughout the manuscript to improve the clarity of the text and to help write parts of the analysis code. All results were produced by that code from the data described in Section~II; the authors designed the study, reviewed the code, the results and the text, and take full responsibility for the content.
+
+\bibliographystyle{IEEEtran}
+\bibliography{referencias}
+
+\end{document}

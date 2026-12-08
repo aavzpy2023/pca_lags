@@ -1,0 +1,8 @@
+__pycache__/
+.venv/
+*.log
+code/results_*/models/
+code/results_*/predictions/
+code/results_*/*.joblib
+build/*
+!build/ieee-conf.pdf

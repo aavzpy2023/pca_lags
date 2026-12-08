@@ -1,0 +1,333 @@
+{
+  "args": {
+    "panel": "panel_hospital_daily.csv",
+    "experiment": "pca",
+    "pca_variance": "0.80,0.90,0.95,0.99",
+    "history_pca": "0.95",
+    "no_target_lags": "False",
+    "n_estimators": "500",
+    "xgb_objective": "count:poisson",
+    "stack_folds": "5",
+    "purge_days": "28",
+    "n_jobs": "24",
+    "seeds": "[42, 123, 2025]",
+    "infer_threads": "[1, 24]",
+    "timing_repeats": "10",
+    "bootstrap": "1000",
+    "out": "results_paper",
+    "params": "results_tune/tuned_params.json",
+    "keep_models": "test2025:42",
+    "horn_iter": "100",
+    "variance_only": "False",
+    "passthrough": "['month', 'day_of_month', 'dow_mon', 'dow_tue', 'dow_wed', 'dow_thu', 'dow_fri', 'dow_sat', 'dow_sun', 'is_holiday', 'doy_sin1', 'doy_cos1', 'doy_sin2', 'doy_cos2', 'pandemic', 'postpandemic', 'covid_mean7_l1', 'respiratory_l1', 'respiratory_l2', 'respiratory_l3', 'respiratory_l4', 'respiratory_l5', 'respiratory_l6', 'respiratory_l7', 'respiratory_l14', 'respiratory_l21', 'respiratory_l28', 'respiratory_mean7_l1', 'respiratory_mean28_l1']",
+    "tuned": "{'raw': {'glm': {'alpha': 3.1622776601683795}, 'rf': {'max_features': 0.7, 'min_samples_leaf': 10, 'max_depth': 12}, 'xgb': {'max_depth': 8, 'learning_rate': 0.02, 'min_child_weight': 1, 'subsample': 0.8, 'colsample_bytree': 0.5, 'reg_lambda': 0.5, 'n_estimators': 799}}, 'pca_0.80': {'glm': {'alpha': 0.03162277660168379}, 'rf': {'max_features': 0.3333333333333333, 'min_samples_leaf': 5, 'max_depth': 20}, 'xgb': {'max_depth': 8, 'learning_rate': 0.02, 'min_child_weight': 1, 'subsample': 0.8, 'colsample_bytree': 0.5, 'reg_lambda': 0.5, 'n_estimators': 515}}, 'pca_0.90': {'glm': {'alpha': 0.01}, 'rf': {'max_features': 0.7, 'min_samples_leaf': 10, 'max_depth': None}, 'xgb': {'max_depth': 8, 'learning_rate': 0.02, 'min_child_weight': 3, 'subsample': 1.0, 'colsample_bytree': 0.5, 'reg_lambda': 5.0, 'n_estimators': 639}}, 'pca_0.95': {'glm': {'alpha': 0.03162277660168379}, 'rf': {'max_features': 0.7, 'min_samples_leaf': 20, 'max_depth': 20}, 'xgb': {'max_depth': 8, 'learning_rate': 0.02, 'min_child_weight': 3, 'subsample': 1.0, 'colsample_bytree': 0.5, 'reg_lambda': 5.0, 'n_estimators': 523}}, 'pca_0.99': {'glm': {'alpha': 3.1622776601683795}, 'rf': {'max_features': 0.7, 'min_samples_leaf': 20, 'max_depth': 20}, 'xgb': {'max_depth': 4, 'learning_rate': 0.1, 'min_child_weight': 1, 'subsample': 1.0, 'colsample_bytree': 0.5, 'reg_lambda': 20.0, 'n_estimators': 106}}}"
+  },
+  "threshold": {
+    "year": 2019,
+    "quantile": 0.75
+  },
+  "folds": {
+    "pca": [
+      {
+        "name": "test2024",
+        "train": [
+          [
+            "2022-01-01",
+            "2023-12-31"
+          ]
+        ],
+        "test": [
+          "2024-01-01",
+          "2024-12-31"
+        ],
+        "n_days": null
+      },
+      {
+        "name": "test2025",
+        "train": [
+          [
+            "2022-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": null
+      }
+    ],
+    "history": [
+      {
+        "name": "A_post",
+        "train": [
+          [
+            "2022-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": null
+      },
+      {
+        "name": "B_pre_post",
+        "train": [
+          [
+            "2017-01-01",
+            "2019-12-31"
+          ],
+          [
+            "2022-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": null
+      },
+      {
+        "name": "C_with_pandemic",
+        "train": [
+          [
+            "2017-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": null
+      }
+    ],
+    "small": [
+      {
+        "name": "days010",
+        "train": [
+          [
+            "2024-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": 10
+      },
+      {
+        "name": "days020",
+        "train": [
+          [
+            "2024-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": 20
+      },
+      {
+        "name": "days040",
+        "train": [
+          [
+            "2024-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": 40
+      },
+      {
+        "name": "days080",
+        "train": [
+          [
+            "2024-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": 80
+      },
+      {
+        "name": "days160",
+        "train": [
+          [
+            "2024-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": 160
+      },
+      {
+        "name": "days365",
+        "train": [
+          [
+            "2024-01-01",
+            "2024-12-31"
+          ]
+        ],
+        "test": [
+          "2025-01-01",
+          "2025-12-31"
+        ],
+        "n_days": 365
+      }
+    ]
+  },
+  "n_hospitals": 24,
+  "n_env_features": 350,
+  "passthrough": [
+    "month",
+    "day_of_month",
+    "dow_mon",
+    "dow_tue",
+    "dow_wed",
+    "dow_thu",
+    "dow_fri",
+    "dow_sat",
+    "dow_sun",
+    "is_holiday",
+    "doy_sin1",
+    "doy_cos1",
+    "doy_sin2",
+    "doy_cos2",
+    "pandemic",
+    "postpandemic",
+    "covid_mean7_l1",
+    "respiratory_l1",
+    "respiratory_l2",
+    "respiratory_l3",
+    "respiratory_l4",
+    "respiratory_l5",
+    "respiratory_l6",
+    "respiratory_l7",
+    "respiratory_l14",
+    "respiratory_l21",
+    "respiratory_l28",
+    "respiratory_mean7_l1",
+    "respiratory_mean28_l1"
+  ],
+  "tuned_params": {
+    "raw": {
+      "glm": {
+        "alpha": 3.1622776601683795
+      },
+      "rf": {
+        "max_features": 0.7,
+        "min_samples_leaf": 10,
+        "max_depth": 12
+      },
+      "xgb": {
+        "max_depth": 8,
+        "learning_rate": 0.02,
+        "min_child_weight": 1,
+        "subsample": 0.8,
+        "colsample_bytree": 0.5,
+        "reg_lambda": 0.5,
+        "n_estimators": 799
+      }
+    },
+    "pca_0.80": {
+      "glm": {
+        "alpha": 0.03162277660168379
+      },
+      "rf": {
+        "max_features": 0.3333333333333333,
+        "min_samples_leaf": 5,
+        "max_depth": 20
+      },
+      "xgb": {
+        "max_depth": 8,
+        "learning_rate": 0.02,
+        "min_child_weight": 1,
+        "subsample": 0.8,
+        "colsample_bytree": 0.5,
+        "reg_lambda": 0.5,
+        "n_estimators": 515
+      }
+    },
+    "pca_0.90": {
+      "glm": {
+        "alpha": 0.01
+      },
+      "rf": {
+        "max_features": 0.7,
+        "min_samples_leaf": 10,
+        "max_depth": null
+      },
+      "xgb": {
+        "max_depth": 8,
+        "learning_rate": 0.02,
+        "min_child_weight": 3,
+        "subsample": 1.0,
+        "colsample_bytree": 0.5,
+        "reg_lambda": 5.0,
+        "n_estimators": 639
+      }
+    },
+    "pca_0.95": {
+      "glm": {
+        "alpha": 0.03162277660168379
+      },
+      "rf": {
+        "max_features": 0.7,
+        "min_samples_leaf": 20,
+        "max_depth": 20
+      },
+      "xgb": {
+        "max_depth": 8,
+        "learning_rate": 0.02,
+        "min_child_weight": 3,
+        "subsample": 1.0,
+        "colsample_bytree": 0.5,
+        "reg_lambda": 5.0,
+        "n_estimators": 523
+      }
+    },
+    "pca_0.99": {
+      "glm": {
+        "alpha": 3.1622776601683795
+      },
+      "rf": {
+        "max_features": 0.7,
+        "min_samples_leaf": 20,
+        "max_depth": 20
+      },
+      "xgb": {
+        "max_depth": 4,
+        "learning_rate": 0.1,
+        "min_child_weight": 1,
+        "subsample": 1.0,
+        "colsample_bytree": 0.5,
+        "reg_lambda": 20.0,
+        "n_estimators": 106
+      }
+    }
+  },
+  "python": "3.14.6",
+  "sklearn": "1.9.1",
+  "xgboost": "3.4.1",
+  "numpy": "2.5.5",
+  "pandas": "3.1.2",
+  "platform": "Linux-7.0.0-44-generic-x86_64-desconocido-with-glibc2.43",
+  "cpu": "desconocido",
+  "cpu_count": 48
+}
