@@ -1,9 +1,11 @@
 <div align="center">
 
-# PCA of Environmental Sensor Lags for Respiratory Emergency Forecasting
+# Principal Component Analysis of Environmental Sensor Lags for Forecasting Daily Respiratory Emergency Visits
 
-**Does compressing 350 lagged air-quality and weather readings make hospital-level forecasts
-more accurate or cheaper to run?**
+### Accuracy and Computational Cost
+
+**Does compressing 350 lagged air-quality and weather readings with PCA make hospital-level
+forecasts more accurate or cheaper to run?**
 
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
@@ -166,7 +168,7 @@ Counts are aggregated by hospital and day and contain no patient-level data.
 ```bibtex
 @misc{vinajera2026pcalags,
   author = {Vinajera Zamora, Andrey and Montejo-Sanchez, Samuel and Arias-Carrasco, Raul},
-  title  = {Principal Component Compression of Environmental Sensor Lags for Forecasting
+  title  = {Principal Component Analysis of Environmental Sensor Lags for Forecasting
             Daily Respiratory Emergency Visits: Accuracy and Computational Cost},
   year   = {2026},
   note   = {Manuscript prepared for IEEE LatinIoT 2027. Code and data:
