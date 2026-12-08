@@ -233,6 +233,65 @@ def edge_assets(vals: Values, edge: Path, out: Path):
     (out / "ieee_edge.tex").write_text("\n".join(lines + [BOTTOM]) + "\n")
 
 
+def sci(x: float) -> str:
+    mant, exp = f"{x:.1e}".split("e")
+    return rf"${mant}\times10^{{{int(exp)}}}$"
+
+
+def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path):
+    """Values and figure of compress_models.py: folded GLM and truncated tree ensembles."""
+    glm = pd.read_csv(comp / "glm_fold.csv").set_index("condition")
+    vals["cglmparams"] = str(int(glm["n_params"].iloc[0]))
+    vals["cglminputs"] = str(int(glm["n_inputs"].iloc[0]) - 1)  # hospital code is one input, one-hot
+    vals["cglmkb"] = f(glm["folded_bytes_f32"].max() / 2**10, 1)
+    vals["cglmdiff"] = sci(glm["max_abs_diff_f32"].max())
+    vals["cglmmaediff"] = sci((glm["mae_folded_f32"] - glm["mae_pipeline"]).abs().max())
+    for cond, r in glm.iterrows():
+        vals[f"cglmpipekb-{cond}"] = f(r["pipeline_bytes"] / 2**10, 0)
+        vals[f"cglmmae-{cond}"] = f(r["mae_folded_f32"], 2)
+
+    tr = pd.read_csv(comp / "truncation.csv")
+    tr["mb"] = (tr["estimator_bytes"] + tr["prep_bytes"]) / 2**20
+    full = tr[tr["n_trees"] == tr["full_trees"]].set_index(["condition", "model"])["mae"]
+    for (cond, model), r in tr.groupby(["condition", "model"])["full_trees"].first().items():
+        vals[f"ctrfull-{cond}-{model}"] = str(int(r))
+    for _, r in tr.iterrows():
+        key = f"ctr-{r['condition']}-{r['model']}-{r['n_trees']}"
+        vals[f"{key}-mae"] = f(r["mae"], 2)
+        vals[f"{key}-mb"] = f(r["mb"], 1) if r["mb"] >= 1 else f(r["mb"], 2)
+        vals[f"{key}-pct"] = f(100 * (r["mae"] / full[(r["condition"], r["model"])] - 1), 1)
+
+    naive = metrics[(metrics["fold"] == "test2025") & (metrics["model"] == "naive_ma7")]["mae"].mean()
+    short = {"raw": "", "pca_0.80": ", 80%"}  # no suffix: no PCA
+    fig_, ax = plt.subplots(figsize=(3.5, 1.55))
+    for model in ("rf", "xgb"):
+        for cond, ls in (("raw", "-"), ("pca_0.80", "--")):
+            a = tr[(tr["model"] == model) & (tr["condition"] == cond)].sort_values("n_trees")
+            ax.plot(a["mb"], a["mae"], color=COLORS[model], linestyle=ls, marker=MARKERS[model],
+                    markersize=2.5, linewidth=1.1,
+                    label=f"{MODELS[model]}{short[cond]}")
+    x99 = tr[(tr["model"] == "xgb") & (tr["condition"] == "pca_0.99")
+             & (tr["n_trees"] == tr["full_trees"])]
+    ax.plot(x99["mb"], x99["mae"], color=COLORS["xgb"], marker="*", markersize=6, linestyle="none",
+            label="XGBoost, 99%")
+    for cond, mk in (("raw", "^"), ("pca_0.80", "v")):
+        ax.plot(glm.loc[cond, "folded_bytes_f32"] / 2**20, glm.loc[cond, "mae_folded_f32"],
+                color=COLORS["glm"], marker=mk, markersize=4, linestyle="none",
+                label=f"Folded GLM{short[cond]}")
+    ax.axhline(naive, color="#888888", linewidth=0.8, linestyle=":", label="7-day mean")
+    ax.set_xscale("log")
+    ax.set_ylim(4.9, 6.0)
+    ax.set_xlabel("Serialized size (MB), log scale", fontsize=7, color=TEXT)
+    ax.set_ylabel("MAE, test 2025", fontsize=7, color=TEXT)
+    style(ax)
+    ax.tick_params(labelsize=6)
+    fig_.legend(*ax.get_legend_handles_labels(), fontsize=5.5, frameon=False, ncol=4,
+                loc="upper center")
+    fig_.tight_layout(rect=(0, 0, 1, 0.82), pad=0.3)
+    fig_.savefig(fig / "ieee_compress.pdf")
+    plt.close(fig_)
+
+
 def fig_variance(results: Path, out: Path):
     fig, ax = plt.subplots(figsize=(3.45, 2.1))
     for fold, color, marker in zip(FOLDS, ("#f47230", "#00b894"), ("s", "D")):
@@ -361,6 +420,7 @@ def main():
     p.add_argument("--small", type=Path, default=CODE_DIR / "results_small_paper")
     p.add_argument("--tune", type=Path, default=CODE_DIR / "results_tune")
     p.add_argument("--edge", type=Path, default=CODE_DIR / "results_edge")
+    p.add_argument("--compress", type=Path, default=CODE_DIR / "results_compress")
     p.add_argument("--robust", type=Path, default=CODE_DIR / "results_ar",
                    help="default-hyperparameter run, reported as a robustness check")
     p.add_argument("--panel", type=Path, default=CODE_DIR / "panel_hospital_daily.csv")
@@ -396,6 +456,10 @@ def main():
         edge_assets(vals, args.edge, args.tab)
     else:
         print(f"no edge measurements in {args.edge}")
+    if (args.compress / "truncation.csv").exists():
+        compress_assets(vals, args.compress, metrics, args.fig)
+    else:
+        print(f"no compression results in {args.compress}")
 
     vals.write(args.tab / "ieee_values.tex")
     print(f"{len(vals)} values; figures -> {args.fig}, tables -> {args.tab}")

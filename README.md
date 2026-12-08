@@ -78,6 +78,7 @@ pca_lags/
     ├── pca_pipeline.py            # experiments, bootstrap, cost measurements
     ├── measure_inference.py       # latency and memory of one saved model
     ├── edge_benchmark.py          # the same measurements on another machine
+    ├── compress_models.py         # folded GLM and truncated forests, no refitting
     ├── paper_assets.py            # every table, figure and number of the paper
     ├── report_assets.py           # shared plotting helpers
     ├── extract_data.py            # how the panel was built (needs a local database)
