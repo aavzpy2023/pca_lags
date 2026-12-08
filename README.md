@@ -23,6 +23,12 @@ forecasts more accurate or cheaper to run?**
 
 ---
 
+> [!NOTE]
+> **In short.** PCA of 350 lagged environmental readings lowered the error of a Poisson GLM
+> (MAE 5.27 → 5.08 in 2025) and cut training time by 91 %, but did not make the tree models
+> more accurate. Every model forecasts a day of 24 hospitals in ≤ 53.3 ms on a 15 W laptop,
+> and the GLM with PCA folds into 3.1 kB of weights.
+
 ## Overview
 
 Respiratory emergency visits in Santiago, Chile, follow air pollution and weather with a
@@ -32,35 +38,59 @@ each variable at many lags: here **10 weather variables × 28 lags + 5 pollutant
 
 This repository holds the code, data, results and manuscript of a study that compresses
 those inputs with principal component analysis (PCA) and measures, in the same experiment,
-**accuracy** and **computational cost**, on a 24-core server and on a 15 W laptop processor.
+**accuracy** and **computational cost**, on a 24-core server and on a 15 W laptop processor,
+and how far the fitted models shrink without refitting.
+
+```mermaid
+flowchart LR
+    A["DEIS<br/>emergency visits"] --> D["Hospital-day data<br/>24 hospitals, 2022–2025"]
+    B["SINCA<br/>air quality"] --> D
+    C["Meteorological<br/>Office"] --> D
+    D --> E["350 environmental lags<br/>+ past visits + calendar"]
+    E --> F{"PCA<br/>none · 80–99 %"}
+    F --> G["Poisson GLM · RF<br/>XGBoost · Stacking"]
+    G --> H["Accuracy<br/>MAE, paired bootstrap"]
+    G --> I["Cost<br/>server · 15 W laptop"]
+    G --> J["Model reduction<br/>fold · truncate"]
+```
 
 | | |
 |---|---|
-| **Hospitals** | 24 public hospitals of the Santiago Metropolitan Region |
-| **Target** | daily emergency visits for respiratory causes (ICD-10 J00–J98) |
-| **Period** | 2022–2025 (post-pandemic); tuning on 2022→2023, tests on 2024 and 2025 |
-| **Models** | Poisson GLM · Random forest · XGBoost · stacked ensemble (Ridge) |
-| **PCA conditions** | none, and 80 / 90 / 95 / 99 % of retained variance |
-| **Reference** | naive forecasts (previous day, same weekday, 7-day mean) |
-| **Uncertainty** | 3 seeds × day-level paired bootstrap (1,000 replicates) |
+| 🏥 **Hospitals** | 24 public hospitals of the Santiago Metropolitan Region |
+| 🎯 **Target** | daily emergency visits for respiratory causes (ICD-10 J00–J98) |
+| 📅 **Period** | 2022–2025 (post-pandemic); tuning on 2022→2023, tests on 2024 and 2025 |
+| 🧠 **Models** | Poisson GLM · Random forest · XGBoost · stacked ensemble (Ridge) |
+| 🗜️ **PCA conditions** | none, and 80 / 90 / 95 / 99 % of retained variance |
+| 📏 **Reference** | naive forecasts (previous day, same weekday, 7-day mean) |
+| 🎲 **Uncertainty** | 3 seeds × day-level paired bootstrap (1,000 replicates) |
 
 ## Key results
 
-| Finding | Evidence (test 2025) |
-|---|---|
-| Every model beats the 7-day mean | best MAE **4.97** vs **5.50** visits per hospital-day (−9.7 %) |
-| PCA improves the linear model | Poisson GLM MAE **5.27 → 5.08** with 80 % variance retained |
-| PCA does not improve tree models | RF and XGBoost unchanged at 80–90 %, worse at 99 % |
-| PCA makes retraining cheaper | full pipeline **669 s → 61 s** (−91 %); peak prediction memory −53 % |
-| Serving is cheap on modest hardware | every model forecasts a day in **≤ 53.3 ms** on an Intel Core i3-8145U |
-| Short histories favour trees + PCA | with 20 training days PCA lowers tree error; the GLM is unstable below 160 days |
+| | Finding | Evidence (test 2025) |
+|:-:|---|---|
+| ✅ | Every model beats the 7-day mean | best MAE **4.97** vs **5.50** visits per hospital-day (−9.7 %) |
+| 📉 | PCA improves the linear model | Poisson GLM MAE **5.27 → 5.08** with 80 % variance retained |
+| ➖ | PCA does not improve tree models | RF and XGBoost unchanged at 80–90 %, worse at 99 % |
+| ⏱️ | PCA makes retraining cheaper | full pipeline **669 s → 61 s** (−91 %); peak prediction memory −53 % |
+| 💻 | Serving is cheap on modest hardware | every model forecasts a day in **≤ 53.3 ms** on an Intel Core i3-8145U |
+| 🗜️ | Models shrink without refitting | GLM with PCA folds into **3.1 kB**, **0.06 ms**/day with NumPy alone; RF with 50 of 500 trees: MAE +0.7 %, **47 → 4.7 MB** |
+| 🌱 | Short histories: PCA helps trees | with 20 training days PCA lowers tree error (no model yet beats the 7-day mean); the GLM is unstable below 160 days |
 
-<p align="center">
-  <img src="docs/pca_effect.png" width="620" alt="Change in MAE when the environmental lags are replaced by principal components">
-  <br><em>Change in MAE when the 350 lags are replaced by principal components. Negative = PCA helps.</em>
-</p>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/pca_effect.png" alt="Change in MAE when the environmental lags are replaced by principal components"></td>
+    <td width="50%"><img src="docs/model_reduction.png" alt="MAE against serialized size of truncated random forests and XGBoost"></td>
+  </tr>
+  <tr>
+    <td><em>Change in MAE when the 350 lags are replaced by principal components (negative: PCA helps). Mean ± SD over three seeds.</em></td>
+    <td><em>MAE against model size when RF and XGBoost keep only their first trees (seed 42). The folded GLM, at 3.1 kB, lies off the axis.</em></td>
+  </tr>
+</table>
 
 ## Repository structure
+
+<details>
+<summary>File tree</summary>
 
 ```
 pca_lags/
@@ -69,9 +99,9 @@ pca_lags/
 ├── build/ieee-conf.pdf        # compiled paper
 ├── figuras/                   # paper figures (generated)
 ├── secciones/tablas/          # paper tables and \val{} numbers (generated)
-├── docs/                      # images for this README
+├── docs/                      # README images (generated)
 └── code/
-    ├── panel_hospital_daily.csv   # hospital-day panel used by every experiment
+    ├── panel_hospital_daily.csv   # hospital-day data used by every experiment
     ├── design.py                  # target, years, folds, small-data sizes
     ├── features.py                # environmental lags, autoregressive and calendar inputs
     ├── tune.py                    # hyperparameter search (train 2022, validate 2023)
@@ -85,6 +115,8 @@ pca_lags/
     ├── extract_data.py            # how the panel was built (needs a local database)
     └── results_*/                 # results used in the paper
 ```
+
+</details>
 
 Every number in the manuscript is a `\val{key}` macro written by `code/paper_assets.py`
 from the result files, so text, tables and results cannot drift apart.
@@ -104,7 +136,7 @@ cd code && ../.venv/bin/python paper_assets.py && cd ..
 latexmk -pdf -outdir=build ieee-conf.tex
 ```
 
-Regenerates all tables, figures and values, then compiles the paper.
+Regenerates all tables, figures and values, and the README images in `docs/`, then compiles the paper.
 
 ### 🔁 From the data (about 6 h on 24 cores)
 
@@ -120,6 +152,8 @@ python pca_pipeline.py --experiment small --params results_tune/tuned_params.jso
     --glm-inner-alpha --infer-threads "" --n-jobs 24 --out results_small_paper
 # 4. robustness check with default hyperparameters
 python pca_pipeline.py --experiment pca --n-jobs 24 --out results_ar
+# 5. model reduction: folded GLM and truncated forests, from the models kept in step 2
+python compress_models.py --out results_compress
 ```
 
 <details>

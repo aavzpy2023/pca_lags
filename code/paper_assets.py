@@ -33,6 +33,7 @@ TAU_COLORS = {"raw": "#191919", "pca_0.80": "#84b9f3", "pca_0.90": "#338ced",
               "pca_0.95": "#1a5fb0", "pca_0.99": "#0b2e5c"}
 FOLDS = ["test2024", "test2025"]
 BOTTOM = r"\bottomrule"
+README_DPI = 220  # PNG copies of paper figures shown in the repository README
 
 
 def f(x: float, nd: int = 2) -> str:
@@ -250,7 +251,8 @@ def sci(x: float) -> str:
     return rf"${mant}\times10^{{{int(exp)}}}$"
 
 
-def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path):
+def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path,
+                    docs: Path | None = None):
     """Values and figure of compress_models.py: folded GLM and truncated tree ensembles."""
     glm = pd.read_csv(comp / "glm_fold.csv").set_index("condition")
     vals["cglmparams"] = str(int(glm["n_params"].iloc[0]))
@@ -299,6 +301,8 @@ def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path):
                 loc="upper center")
     fig_.tight_layout(rect=(0, 0, 1, 0.82), pad=0.3)
     fig_.savefig(fig / "ieee_compress.pdf")
+    if docs:
+        fig_.savefig(docs / "model_reduction.png", dpi=README_DPI)
     plt.close(fig_)
 
 
@@ -336,7 +340,7 @@ def fig_variance(results: Path, out: Path):
     plt.close(fig)
 
 
-def fig_delta(summary: pd.DataFrame, out: Path):
+def fig_delta(summary: pd.DataFrame, out: Path, docs: Path | None = None):
     """PCA-minus-raw MAE per model and tau, mean +- SD of the seed-paired difference."""
     s = summary[(summary["experiment"] == "pca") & (summary["metric"] == "mae")
                 & summary["model"].isin(MODELS) & (summary["condition"] != "raw")]
@@ -361,6 +365,8 @@ def fig_delta(summary: pd.DataFrame, out: Path):
     fig.legend(handles, labels, fontsize=6, frameon=False, loc="upper center", ncol=4)
     fig.tight_layout(rect=(0, 0.03, 1, 0.88), pad=0.3)
     fig.savefig(out / "ieee_delta.pdf")
+    if docs:
+        fig.savefig(docs / "pca_effect.png", dpi=README_DPI)
     plt.close(fig)
 
 
@@ -438,7 +444,13 @@ def main():
     p.add_argument("--panel", type=Path, default=CODE_DIR / "panel_hospital_daily.csv")
     p.add_argument("--fig", type=Path, default=CODE_DIR.parent / "figuras")
     p.add_argument("--tab", type=Path, default=CODE_DIR.parent / "secciones" / "tablas")
+    p.add_argument("--docs", type=Path, default=CODE_DIR.parent / "docs",
+                   help="PNG copies of figures for the README; empty string to skip")
     args = p.parse_args()
+    if str(args.docs) in ("", "."):
+        args.docs = None
+    else:
+        args.docs.mkdir(parents=True, exist_ok=True)
     vals = Values()
 
     data_values(vals, args.panel)
@@ -452,7 +464,7 @@ def main():
     cost_values(vals, metrics)
     tab_accuracy(metrics, flags, args.tab)
     tab_cost(metrics, args.tab)
-    fig_delta(pd.read_csv(args.results / "seed_summary.csv"), args.fig)
+    fig_delta(pd.read_csv(args.results / "seed_summary.csv"), args.fig, args.docs)
 
     if (args.robust / "metrics.csv").exists():
         rm = pd.read_csv(args.robust / "metrics.csv")
@@ -471,7 +483,7 @@ def main():
     else:
         print(f"no edge measurements in {args.edge}")
     if (args.compress / "truncation.csv").exists():
-        compress_assets(vals, args.compress, metrics, args.fig)
+        compress_assets(vals, args.compress, metrics, args.fig, args.docs)
     else:
         print(f"no compression results in {args.compress}")
 
