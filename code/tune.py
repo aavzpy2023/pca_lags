@@ -67,12 +67,14 @@ def main():
     p.add_argument("--xgb-objective", default="count:poisson")
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--env", choices=["all", "none"], default="all",
+                   help="give the models the 350 environmental lags, or none of them")
     p.add_argument("--out", type=Path, default=CODE_DIR / "results_tune")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
     data = pp.load(args.panel)
-    env = features.env_lag_columns()
+    env = features.env_lag_columns() if args.env == "all" else []
     other = pp.PASSTHROUGH + features.TARGET_FEATURES
     cols = env + other + ["hospital_code"]
     fold = design.TUNE_FOLD
@@ -83,7 +85,8 @@ def main():
 
     rng = np.random.default_rng(args.seed)
     rf_cfgs, xgb_cfgs = sample(RF_SPACE, args.n_configs, rng), sample(XGB_SPACE, args.n_configs, rng)
-    conditions = [("raw", None)] + [(f"pca_{v}", float(v)) for v in args.pca_variance.split(",")]
+    conditions = [("raw", None)] + ([(f"pca_{v}", float(v))
+                                     for v in args.pca_variance.split(",")] if env else [])
     base = pp.base_models(argparse.Namespace(n_estimators=args.n_estimators, n_jobs=args.n_jobs,
                                              xgb_objective=args.xgb_objective), args.seed)
 

@@ -1,6 +1,6 @@
-"""Study design shared by every model family (tabular ML, SARIMAX, ST-GNN).
+"""Study design shared by tuning and evaluation.
 
-Everything that must be identical across models for their results to be comparable
+Everything that must be identical across runs for their results to be comparable
 lives here: periods, the high-demand threshold, evaluation folds and metrics.
 """
 
@@ -28,9 +28,6 @@ class Fold:
     name: str
     train: tuple[tuple[str, str], ...]  # one or more (start, end) periods; gaps allowed
     test: tuple[str, str]
-    # When set, each seed trains on this many days drawn at random from `train` (all
-    # hospitals of a drawn day are kept, so rows = n_days x hospitals).
-    n_days: int | None = None
 
 
 def year(y: int) -> tuple[str, str]:
@@ -50,20 +47,6 @@ PCA_FOLDS = [
     Fold("test2024", (years(2022, 2023),), year(2024)),
     Fold("test2025", (years(2022, 2024),), year(2025)),
 ]
-
-# Does pre-pandemic history help? Same test year; 2017-2019 matches post-pandemic levels.
-HISTORY_FOLDS = [
-    Fold("A_post", (years(2022, 2024),), year(2025)),
-    Fold("B_pre_post", (years(2017, 2019), years(2022, 2024)), year(2025)),
-    Fold("C_with_pandemic", (years(2017, 2024),), year(2025)),
-]
-
-
-# How small can training get? Same test year as the other experiments; random days of 2024
-# keep every season in training, which the last-N-days window would not for small N.
-SMALL_DAYS = (10, 20, 40, 80, 160, 365)
-SMALL_FOLDS = [Fold(f"days{d:03d}", (year(2024),), year(2025), n_days=d) for d in SMALL_DAYS]
-
 
 def in_periods(dates: pd.Series, periods) -> pd.Series:
     mask = pd.Series(False, index=dates.index)

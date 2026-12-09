@@ -1,11 +1,9 @@
 <div align="center">
 
-# Principal Component Analysis of Environmental Sensor Lags for Forecasting Daily Respiratory Emergency Visits
+# Do Environmental Sensor Feeds Improve Next-Day Respiratory Emergency Forecasts on Edge Hardware?
 
-### Accuracy and Computational Cost
-
-**Does compressing 350 lagged air-quality and weather readings with PCA make hospital-level
-forecasts more accurate or cheaper to run?**
+**Do 350 lagged weather and air-quality readings make hospital-level forecasts of respiratory
+emergency visits more accurate, and what do they cost to train and serve?**
 
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9-F7931E?logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
@@ -24,30 +22,33 @@ forecasts more accurate or cheaper to run?**
 ---
 
 > [!NOTE]
-> **In short.** PCA of 350 lagged environmental readings lowered the error of a Poisson GLM
-> (MAE 5.27 → 5.08 in 2025) and cut training time by 91 %, but did not make the tree models
-> more accurate. Every model forecasts a day of 24 hospitals in ≤ 53.3 ms on a 15 W laptop,
-> and the GLM with PCA folds into 3.1 kB of weights.
+> **In short.** Dropping the 350 lagged environmental readings did not make any model less
+> accurate: the lowest 2025 error (MAE 4.96 visits per hospital-day) came from XGBoost without
+> them, and no 95 % interval allowed a gain from the lags above 0.05 visits. The lags raised the
+> error of a Poisson GLM (5.10 → 5.27); PCA with 80 % of their variance brought it back to 5.08
+> and cut training time by 91 %, and dropping them cut it by 96 %. Every model forecasts a day of
+> 24 hospitals in ≤ 53.3 ms on a 15 W laptop processor.
 
 ## Overview
 
-Respiratory emergency visits in Santiago, Chile, follow air pollution and weather with a
-delay of several days. A forecaster that is not told the shape of that delay must receive
-each variable at many lags: here **10 weather variables × 28 lags + 5 pollutants × 14 lags
-= 350 highly correlated inputs** per hospital and day, fed by public monitoring networks.
+Respiratory emergency visits in Santiago, Chile, have been associated with air pollution and
+weather over several following days. A forecaster that is not told the shape of that delay
+must receive each variable at many lags: here **10 weather variables × 28 lags + 5 pollutants ×
+14 lags = 350 correlated inputs** per hospital and day, fed by public monitoring networks.
 
-This repository holds the code, data, results and manuscript of a study that compresses
-those inputs with principal component analysis (PCA) and measures, in the same experiment,
-**accuracy** and **computational cost**, on a 24-core server and on a 15 W laptop processor,
-and how far the fitted models shrink without refitting.
+This repository holds the code, data, results and manuscript of a study that tests whether
+those sensor feeds help a next-day forecaster that already knows recent visits and the
+calendar. The same models are trained **without** the environmental lags, **with** all 350,
+and with their **principal components** (PCA), and the study measures accuracy, training
+cost on a 24-core server, and serving cost on a 15 W laptop processor used as edge hardware.
 
 ```mermaid
 flowchart LR
     A["DEIS<br/>emergency visits"] --> D["Hospital-day data<br/>24 hospitals, 2022–2025"]
     B["SINCA<br/>air quality"] --> D
     C["Meteorological<br/>Office"] --> D
-    D --> E["350 environmental lags<br/>+ past visits + calendar"]
-    E --> F{"PCA<br/>none · 80–99 %"}
+    D --> E["Past visits + calendar<br/>+ 350 environmental lags"]
+    E --> F{"Environmental input<br/>none · 350 lags · PCA 80–99 %"}
     F --> G["Poisson GLM · RF<br/>XGBoost · Stacking"]
     G --> H["Accuracy<br/>MAE, paired bootstrap"]
     G --> I["Cost<br/>server · 15 W laptop"]
@@ -57,10 +58,11 @@ flowchart LR
 | | |
 |---|---|
 | 🏥 **Hospitals** | 24 public hospitals of the Santiago Metropolitan Region |
-| 🎯 **Target** | daily emergency visits for respiratory causes (ICD-10 J00–J98) |
+| 🎯 **Target** | daily emergency visits for respiratory causes (ICD-10 J00–J98), forecast for the next day |
 | 📅 **Period** | 2022–2025 (post-pandemic); tuning on 2022→2023, tests on 2024 and 2025 |
 | 🧠 **Models** | Poisson GLM · Random forest · XGBoost · stacked ensemble (Ridge) |
-| 🗜️ **PCA conditions** | none, and 80 / 90 / 95 / 99 % of retained variance |
+| 🌦️ **Input conditions** | no environmental lags · 350 lags · PCA with 80 / 90 / 95 / 99 % of the variance |
+| 🔧 **Tuning** | random search per condition, the same 25 configurations in every condition |
 | 📏 **Reference** | naive forecasts (previous day, same weekday, 7-day mean) |
 | 🎲 **Uncertainty** | 3 seeds × day-level paired bootstrap (1,000 replicates) |
 
@@ -68,13 +70,13 @@ flowchart LR
 
 | | Finding | Evidence (test 2025) |
 |:-:|---|---|
-| ✅ | Every model beats the 7-day mean | best MAE **4.97** vs **5.50** visits per hospital-day (−9.7 %) |
-| 📉 | PCA improves the linear model | Poisson GLM MAE **5.27 → 5.08** with 80 % variance retained |
-| ➖ | PCA does not improve tree models | RF and XGBoost unchanged at 80–90 %, worse at 99 % |
-| ⏱️ | PCA makes retraining cheaper | full pipeline **669 s → 61 s** (−91 %); peak prediction memory −53 % |
+| ➖ | The environmental lags add no accuracy | no model lost accuracy consistently without them; no 95 % interval allows a gain above **0.05** visits |
+| ✅ | Every model beats the 7-day mean | best MAE **4.96** (XGBoost without the lags) vs **5.50** (−9.9 %) |
+| 📉 | The lags hurt the linear model; PCA repairs it | Poisson GLM MAE **5.10** without the lags, **5.27** with them, **5.08** with PCA at 80 % |
+| 🌳 | PCA does not improve tree models | RF and XGBoost unchanged at 80–90 %, worse at 99 % |
+| ⏱️ | Fewer inputs make retraining cheaper | full pipeline **669 s** with the lags, **61 s** with PCA (−91 %), **28 s** without them (−96 %) |
 | 💻 | Serving is cheap on modest hardware | every model forecasts a day in **≤ 53.3 ms** on an Intel Core i3-8145U |
 | 🗜️ | Models shrink without refitting | GLM with PCA folds into **3.1 kB**, **0.06 ms**/day with NumPy alone; RF with 50 of 500 trees: MAE +0.7 %, **47 → 4.7 MB** |
-| 🌱 | Short histories: PCA helps trees | with 20 training days PCA lowers tree error (no model yet beats the 7-day mean); the GLM is unstable below 160 days |
 
 <table>
   <tr>
@@ -102,16 +104,16 @@ pca_lags/
 ├── docs/                      # README images (generated)
 └── code/
     ├── panel_hospital_daily.csv   # hospital-day data used by every experiment
-    ├── design.py                  # target, years, folds, small-data sizes
+    ├── design.py                  # target, years, folds
     ├── features.py                # environmental lags, autoregressive and calendar inputs
     ├── tune.py                    # hyperparameter search (train 2022, validate 2023)
     ├── pca_pipeline.py            # experiments, bootstrap, cost measurements
+    ├── env_contrast.py            # paired contrasts: 350 lags against no environmental lags
     ├── measure_inference.py       # latency and memory of one saved model
     ├── edge_benchmark.py          # the same measurements on another machine
     ├── compress_models.py         # folded GLM and truncated forests, no refitting
     ├── measure_folded.py          # latency and memory of a folded GLM, NumPy only
     ├── paper_assets.py            # every table, figure and number of the paper
-    ├── report_assets.py           # shared plotting helpers
     ├── extract_data.py            # how the panel was built (needs a local database)
     └── results_*/                 # results used in the paper
 ```
@@ -133,26 +135,30 @@ python -m venv .venv
 
 ```bash
 cd code && ../.venv/bin/python paper_assets.py && cd ..
-latexmk -pdf -outdir=build ieee-conf.tex
+latexmk -pdf ieee-conf.tex
 ```
 
-Regenerates all tables, figures and values, and the README images in `docs/`, then compiles the paper.
+Regenerates all tables, figures and values, and the README images in `docs/`, then compiles the
+paper into `build/` (set by `.latexmkrc`).
 
-### 🔁 From the data (about 6 h on 24 cores)
+### 🔁 From the data (about 5 h on 24 cores)
 
 ```bash
 cd code
-# 1. hyperparameters per model and PCA condition (~30 min)
+# 1. hyperparameters per model and condition, with and without the environmental lags (~40 min)
 python tune.py --n-jobs 24 --out results_tune
-# 2. main experiment: tests 2024 and 2025, three seeds (~3 h)
+python tune.py --env none --n-jobs 24 --out results_tune_noenv
+# 2. main experiment with the lags: tests 2024 and 2025, three seeds (~3 h)
 python pca_pipeline.py --experiment pca --params results_tune/tuned_params.json \
     --n-jobs 24 --keep-models test2025:42 --out results_paper
-# 3. amount of training data: 10–365 days of 2024, test 2025 (~2 h)
-python pca_pipeline.py --experiment small --params results_tune/tuned_params.json \
-    --glm-inner-alpha --infer-threads "" --n-jobs 24 --out results_small_paper
-# 4. robustness check with default hyperparameters
+# 3. the same models without the environmental lags (~20 min)
+python pca_pipeline.py --experiment pca --env none --params results_tune_noenv/tuned_params.json \
+    --n-jobs 24 --keep-models test2025:42 --out results_noenv_cost
+# 4. paired contrasts of the lags against no lags (minutes)
+python env_contrast.py
+# 5. robustness check with default hyperparameters
 python pca_pipeline.py --experiment pca --n-jobs 24 --out results_ar
-# 5. model reduction: folded GLM and truncated forests, from the models kept in step 2
+# 6. model reduction: folded GLM and truncated forests, from the models kept in step 2
 python compress_models.py --out results_compress
 ```
 
@@ -160,10 +166,17 @@ python compress_models.py --out results_compress
 <summary>Notes on the full run</summary>
 
 - Accuracy is deterministic given the seeds; times and memory depend on the machine.
-- Step 4 was originally run with a pipeline version without the GLM, so its stacked-ensemble
+- The included `results_tune_noenv/` was written by an earlier version of `tune.py`, which named
+  its condition `noenv`; `pca_pipeline.py --env none` looks the parameters up as `raw`, so step 3
+  of the included results used the re-keyed copy `results_noenv_cost/tuned_params_raw.json`.
+  A fresh run of step 1 writes `raw` directly. If `--params` lacks the condition, the pipeline
+  falls back to default hyperparameters.
+- Step 5 was originally run with a pipeline version without the GLM, so its stacked-ensemble
   values differ with the current code. The paper uses only its RF and XGBoost values.
-- `pca_pipeline.py` also computes classification metrics on a high-demand threshold, kept
-  from an earlier version of the study; the paper reports regression metrics only.
+- `pca_pipeline.py` also computes classification metrics on a per-hospital high-demand
+  threshold (75th percentile of 2019), kept from an earlier version of the study; the paper
+  reports regression metrics only. The threshold still selects the data: hospitals without
+  2019 reports are left out.
 - Fitted models (~0.9 GB) and per-day predictions (~0.5 GB) are not versioned; the run
   writes them again.
 
@@ -208,8 +221,8 @@ Counts are aggregated by hospital and day and contain no patient-level data.
 ```bibtex
 @misc{vinajerazamora2026pcalags,
   author = {Vinajera-Zamora, Andrey and Montejo-Sanchez, Samuel and Arias-Carrasco, Raul},
-  title  = {Principal Component Analysis of Environmental Sensor Lags for Forecasting
-            Daily Respiratory Emergency Visits: Accuracy and Computational Cost},
+  title  = {Do Environmental Sensor Feeds Improve Next-Day Respiratory Emergency Forecasts
+            on Edge Hardware?},
   year   = {2026},
   note   = {Manuscript prepared for IEEE LatinIoT 2027. Code and data:
             https://github.com/aavzpy2023/pca_lags}

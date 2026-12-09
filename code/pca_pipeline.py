@@ -6,14 +6,11 @@ per-hospital threshold in design.py. Lags of the target itself enter as inputs o
 (--no-target-lags drops them), and every fold also scores three naive forecasts that use
 the same information (count at t-1, at t-7 and mean of the last 7 days). Hyperparameters
 come from --params (written by tune.py on the development split, one set per condition);
-without it every condition uses the defaults below. With --glm-inner-alpha the GLM
-penalty is instead chosen inside each training set (see select_glm_alpha).
+without it every condition uses the defaults below.
 
-Experiments (folds in design.py):
-  pca      expanding post-pandemic folds x {raw, PCA at each --pca-variance}
-  history  test 2025 with three training histories x {raw, PCA at --history-pca}
-  small    test 2025, training = N random days of 2024 drawn per seed x {raw, PCA ...}
-"all" runs pca and history; run small separately with its own --out.
+Experiment (folds in design.py): expanding post-pandemic folds x {raw, PCA at each
+--pca-variance}. With --env none the models receive no environmental lags and only the
+no-PCA condition runs; a params file from tune.py --env none keys it as "raw".
 PCA is fitted on the environmental lags only, inside each fold's training data;
 calendar, regime, lagged target, lagged COVID and hospital features pass through unchanged.
 
@@ -22,8 +19,6 @@ Outputs in --out:
   seed_summary.csv           mean/SD over seeds and PCA-minus-raw deltas paired by seed
   bootstrap_ci.csv           day-block bootstrap CIs per seed, with paired deltas vs raw
   predictions/<exp>_<fold>.csv  hospital-day observed vs predicted for every model
-  pca_variance_<exp>_<fold>[_s<seed>].csv  variance curve with Horn's parallel-analysis
-                             reference; --variance-only rewrites just these, no model fits
   run_info.json
 """
 
@@ -41,7 +36,6 @@ import numpy as np
 import pandas as pd
 import sklearn
 import xgboost
-from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
 from sklearn.ensemble import RandomForestRegressor, StackingRegressor
@@ -58,18 +52,16 @@ CODE_DIR = Path(__file__).resolve().parent
 PASSTHROUGH = (features.CALENDAR + features.SEASONAL + features.REGIME
                + [features.COVID_FEATURE])
 NAIVE_REF = "naive_ma7"  # reference of the delta_vs_naive columns in bootstrap_ci.csv
-
-
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--panel", type=Path, default=CODE_DIR / "panel_hospital_daily.csv")
-    p.add_argument("--experiment", choices=["pca", "history", "small", "all"], default="all")
+    p.add_argument("--experiment", choices=["pca"], default="pca")
     p.add_argument("--pca-variance", default="0.80,0.90,0.95,0.99",
                    help="explained-variance targets of the pca experiment")
-    p.add_argument("--history-pca", type=float, default=0.95,
-                   help="single PCA condition of the history experiment")
     p.add_argument("--no-target-lags", action="store_true",
                    help="leave lags of the target out of the inputs (environment-only model)")
+    p.add_argument("--env", choices=["all", "none"], default="all",
+                   help="give the models the 350 environmental lags, or none of them")
     p.add_argument("--n-estimators", type=int, default=500)
     p.add_argument("--xgb-objective", default="count:poisson")
     p.add_argument("--stack-folds", type=int, default=5)
@@ -81,9 +73,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--infer-threads", default="1,24",
                    help="thread counts at which inference time and RAM are measured; "
                         "empty string skips the measurement")
-    p.add_argument("--glm-inner-alpha", action="store_true",
-                   help="choose the GLM penalty per training set on the purged inner folds "
-                        "instead of taking it from --params")
     p.add_argument("--timing-repeats", type=int, default=10)
     p.add_argument("--bootstrap", type=int, default=1000)
     p.add_argument("--out", type=Path, default=CODE_DIR / "results")
@@ -92,13 +81,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--keep-models", default="",
                    help="'all', or FOLD:SEED (e.g. test2025:42) to keep only that fit's "
                         "models and test matrix, e.g. for edge_benchmark.py")
-    p.add_argument("--horn-iter", type=int, default=100,
-                   help="column permutations of Horn's parallel analysis")
-    p.add_argument("--variance-only", action="store_true",
-                   help="write only the variance curves (with Horn) of the chosen experiment")
     args = p.parse_args()
     args.seeds = [int(x) for x in args.seeds.split(",")]
     args.infer_threads = [int(x) for x in args.infer_threads.split(",") if x]
+    args.env_cols = features.env_lag_columns() if args.env == "all" else []
     args.passthrough = PASSTHROUGH + ([] if args.no_target_lags else features.TARGET_FEATURES)
     args.tuned = json.loads(args.params.read_text()) if args.params else {}
     return args
@@ -199,34 +185,6 @@ def base_models(args: argparse.Namespace, seed: int, params: dict | None = None)
     }
 
 
-# Half-decade steps like tune.py's grid, extended upward: a few drawn days give fewer
-# rows than columns and can need a stronger penalty than any full year did.
-GLM_INNER_ALPHAS = np.logspace(-5, 3, 17)
-
-
-def select_glm_alpha(X: pd.DataFrame, y: np.ndarray, folds, env: list[str], other: list[str],
-                     var: float | None, seed: int, glm: PoissonRegressor) -> tuple[float, float]:
-    """GLM penalty with the lowest mean MAE over the purged inner validation blocks.
-
-    The penalty frozen on the development split (two full years of rows) does not transfer
-    to a few drawn days: with fewer rows than columns, the log link then extrapolates to
-    absurd counts on test days unlike the drawn ones. Preprocessing, PCA included, is
-    refitted on each inner training part, so the choice sees no validation rows.
-    Returns (alpha, its inner MAE).
-    """
-    scores = np.zeros(len(GLM_INNER_ALPHAS))
-    for tr, va in folds:
-        prep = preprocessor(env, other, var, seed).fit(X.iloc[tr])
-        X_tr, X_va = prep.transform(X.iloc[tr]), prep.transform(X.iloc[va])
-        for i, a in enumerate(GLM_INNER_ALPHAS):
-            pred = clone(glm).set_params(alpha=float(a)).fit(X_tr, y[tr]).predict(X_va)
-            with np.errstate(over="ignore", invalid="ignore"):
-                err = float(np.mean(np.abs(pred - y[va])))
-            scores[i] += err if np.isfinite(err) else np.inf
-    best = int(np.argmin(scores))
-    return float(GLM_INNER_ALPHAS[best]), float(scores[best] / len(folds))
-
-
 def stack_model(folds, args: argparse.Namespace, seed: int,
                 params: dict | None = None) -> StackingRegressor:
     return StackingRegressor(estimators=list(base_models(args, seed, params).items()),
@@ -242,39 +200,6 @@ def measure_inference(model_path: Path, x_path: Path, day_rows: int, threads: in
          "--threads", str(threads)],
         capture_output=True, text=True, check=True)
     return json.loads(out.stdout.strip().splitlines()[-1])
-
-
-def parallel_analysis(z: np.ndarray, n_iter: int, seed: int) -> np.ndarray:
-    """95th percentile of each ordered eigenvalue when every column is permuted on its own.
-
-    Permuting keeps each predictor's distribution but destroys the correlations, so this is
-    the spectrum PCA would find by chance (Horn 1965, with Glorfeld's 95th percentile).
-    """
-    rng = np.random.default_rng(seed)
-    eig = np.empty((n_iter, z.shape[1]))
-    for i in range(n_iter):
-        zp = rng.permuted(z, axis=0)
-        eig[i] = np.linalg.eigvalsh(np.cov(zp, rowvar=False))[::-1]
-    return np.percentile(eig, 95, axis=0)
-
-
-def save_variance_curve(X: pd.DataFrame, path: Path, n_iter: int, seed: int) -> None:
-    z = Pipeline([("impute", SimpleImputer(strategy="median")),
-                  ("scale", StandardScaler())]).fit_transform(X)
-    pca = PCA(svd_solver="full").fit(z)
-    ratio = pca.explained_variance_ratio_
-    # With fewer rows than columns PCA keeps only min(n, p) components, while the
-    # permuted covariance always has p eigenvalues.
-    horn = parallel_analysis(z, n_iter, seed)[:len(ratio)]
-    # Components are retained while each one beats its chance eigenvalue; the first
-    # failure ends the count.
-    above = pca.explained_variance_ > horn
-    k_horn = int(np.argmin(above)) if not above.all() else len(above)
-    log(f"{path.name}: Horn retains {k_horn} of {len(ratio)} components")
-    pd.DataFrame({"component": np.arange(1, len(ratio) + 1), "explained": ratio,
-                  "cumulative": np.cumsum(ratio), "eigenvalue": pca.explained_variance_,
-                  "horn_p95": horn, "horn_retained": np.arange(len(ratio)) < k_horn}
-                 ).to_csv(path, index=False)
 
 
 def all_metrics(y, pred, thr) -> dict:
@@ -304,7 +229,7 @@ def bootstrap(y, thr, dates, preds: dict, n_boot: int, seed: int) -> pd.DataFram
             row = {"condition": cond, "model": model, "metric": metric,
                    "ci_low": np.nanpercentile(d[:, j], 2.5),
                    "ci_high": np.nanpercentile(d[:, j], 97.5)}
-            if cond != "raw":
+            if cond != "raw" and base is not None:
                 delta = d[:, j] - base[:, j]
                 row.update(delta_vs_raw=np.nanmean(delta),
                            delta_ci_low=np.nanpercentile(delta, 2.5),
@@ -332,31 +257,14 @@ def naive_forecasts(test: pd.DataFrame, train: pd.DataFrame) -> dict:
             NAIVE_REF: ma7.to_numpy(float)}
 
 
-def sample_days(train: pd.DataFrame, n_days: int, seed: int) -> pd.DataFrame:
-    days = np.sort(train["date"].unique())
-    if n_days > len(days):
-        raise ValueError(f"asked for {n_days} training days, only {len(days)} available")
-    drawn = np.random.default_rng(seed).choice(days, size=n_days, replace=False)
-    return train[train["date"].isin(drawn)]
-
-
-def write_variance(experiment: str, fold: design.Fold, train: pd.DataFrame, env: list[str],
-                   seed: int, args) -> None:
-    # A fixed training set gets one curve; a drawn one (small) gets one per seed.
-    suffix = f"_s{seed}" if fold.n_days else ""
-    save_variance_curve(train[env], args.out / f"pca_variance_{experiment}_{fold.name}{suffix}.csv",
-                        args.horn_iter, seed)
-
-
 def run_fold(experiment: str, fold: design.Fold, conditions, data: pd.DataFrame,
-             env: list[str], args, models_dir: Path, cache: dict):
+             env: list[str], args, models_dir: Path):
     full_train = data[design.in_periods(data["date"], fold.train)]
     test = data[design.in_periods(data["date"], (fold.test,))]
     cols = env + args.passthrough + ["hospital_code"]
     X_test, y_test = test[cols], test[design.TARGET].to_numpy(float)
     thr = test["threshold"].to_numpy(float)
-    log(f"{experiment}/{fold.name}: train {len(full_train)} rows"
-        f"{f' (drawing {fold.n_days} days per seed)' if fold.n_days else ''}, "
+    log(f"{experiment}/{fold.name}: train {len(full_train)} rows, "
         f"test {len(test)} rows, high-demand share test {np.mean(y_test > thr):.3f}")
 
     x_path = models_dir / f"X_test_{experiment}_{fold.name}.joblib"
@@ -373,35 +281,15 @@ def run_fold(experiment: str, fold: design.Fold, conditions, data: pd.DataFrame,
             rows.append({"experiment": experiment, "fold": fold.name, "seed": seed,
                          "condition": "raw", "model": name, "n_test": len(test),
                          **all_metrics(y_test, pred, thr)})
-        # A drawn training set differs per seed, so everything built on it is per seed too.
-        train = sample_days(full_train, fold.n_days, seed) if fold.n_days else full_train
+        train = full_train
         X_train, y_train = train[cols], train[design.TARGET].to_numpy(float)
-        if fold.n_days or seed == args.seeds[0]:
-            write_variance(experiment, fold, train, env, seed, args)
         folds, purge_used = purged_folds(train["date"].to_numpy(), args.stack_folds,
                                          args.purge_days)
         if purge_used < args.purge_days:
             log(f"{experiment}/{fold.name}/seed {seed}: inner purge reduced to {purge_used} days")
         for cond, var in conditions:
-            # history/A_post repeats pca/test2025: reuse it instead of refitting.
-            key = (fold.train, fold.test, fold.n_days, cond, seed)
-            if key in cache:
-                log(f"{experiment}/{fold.name}/seed {seed}/{cond}: reusing identical fit")
-                cached_rows, cached_preds = cache[key]
-                rows += [{**r, "experiment": experiment, "fold": fold.name} for r in cached_rows]
-                preds.update(cached_preds)
-                continue
             log(f"{experiment}/{fold.name}/seed {seed}/{cond}: fitting")
-            first_row = len(rows)
             params = args.tuned.get(cond) or {}
-            if args.glm_inner_alpha:
-                # Not part of fit_s: it is selection, like tune.py, not training.
-                alpha, inner_mae = select_glm_alpha(
-                    X_train, y_train, folds, env, args.passthrough, var, seed,
-                    base_models(args, seed)["glm"])
-                params = {**params, "glm": {**params.get("glm", {}), "alpha": alpha}}
-                log(f"{experiment}/{fold.name}/seed {seed}/{cond}: GLM alpha {alpha:.3g} "
-                    f"(inner MAE {inner_mae:.3f})")
             glm_alpha = {**DEFAULTS["glm"], **params.get("glm", {})}["alpha"]
             pipe = Pipeline([("prep", preprocessor(env, args.passthrough, var, seed)),
                              ("stack", stack_model(folds, args, seed, params))])
@@ -435,8 +323,6 @@ def run_fold(experiment: str, fold: design.Fold, conditions, data: pd.DataFrame,
                              "model_disk_mb": model_path.stat().st_size / 2**20, **inf})
                 if not keeps(args, fold.name, seed):
                     model_path.unlink()
-            cache[key] = (rows[first_row:],
-                          {k: v for k, v in preds.items() if k[:2] == (seed, cond)})
     if not keeps(args, fold.name):
         x_path.unlink()
 
@@ -501,34 +387,16 @@ def main():
     models_dir.mkdir(exist_ok=True)
 
     data = load(args.panel)
-    env = features.env_lag_columns()
+    env = args.env_cols
     log(f"{len(data)} usable hospital-days, {data['hospital_code'].nunique()} hospitals, "
-        f"{len(env)} environmental lag features")
+        f"{len(env)} environmental lag features, {len(args.passthrough)} passthrough")
 
-    plan = []
-    if args.experiment in ("pca", "all"):
-        conds = [("raw", None)] + [(f"pca_{v}", float(v)) for v in args.pca_variance.split(",")]
-        plan += [("pca", f, conds) for f in design.PCA_FOLDS]
-    if args.experiment in ("history", "all"):
-        conds = [("raw", None), (f"pca_{args.history_pca}", args.history_pca)]
-        plan += [("history", f, conds) for f in design.HISTORY_FOLDS]
-    # Not part of "all": the report reads it from its own --out (results_small/).
-    if args.experiment == "small":
-        conds = [("raw", None)] + [(f"pca_{v}", float(v)) for v in args.pca_variance.split(",")]
-        plan += [("small", f, conds) for f in design.SMALL_FOLDS]
-
-    if args.variance_only:
-        for experiment, fold, _ in plan:
-            full_train = data[design.in_periods(data["date"], fold.train)]
-            for seed in (args.seeds if fold.n_days else args.seeds[:1]):
-                train = sample_days(full_train, fold.n_days, seed) if fold.n_days else full_train
-                write_variance(experiment, fold, train, env, seed, args)
-        log(f"variance curves -> {args.out}")
-        return
-
-    rows, boots, cache = [], [], {}
+    conds = [("raw", None)] + ([(f"pca_{v}", float(v))
+                                for v in args.pca_variance.split(",")] if env else [])
+    plan = [("pca", f, conds) for f in design.PCA_FOLDS]
+    rows, boots = [], []
     for experiment, fold, conds in plan:
-        r, b = run_fold(experiment, fold, conds, data, env, args, models_dir, cache)
+        r, b = run_fold(experiment, fold, conds, data, env, args, models_dir)
         rows += r
         boots.append(b)
         # Written after every fold so a long run that stops still leaves its results.
@@ -540,9 +408,7 @@ def main():
     info = {
         "args": {k: str(v) for k, v in vars(args).items()},
         "threshold": {"year": design.THRESHOLD_YEAR, "quantile": design.THRESHOLD_QUANTILE},
-        "folds": {e: [vars(f) for f in fs] for e, fs in
-                  (("pca", design.PCA_FOLDS), ("history", design.HISTORY_FOLDS),
-                   ("small", design.SMALL_FOLDS))},
+        "folds": {"pca": [vars(f) for f in design.PCA_FOLDS]},
         "n_hospitals": int(data["hospital_code"].nunique()), "n_env_features": len(env),
         "passthrough": args.passthrough, "tuned_params": args.tuned,
         "python": sys.version.split()[0], "sklearn": sklearn.__version__,

@@ -1,7 +1,7 @@
 """Build the IEEE paper's figures, tables and value macros from the paper-design results.
 
 Every number in ieee-conf.tex is a \\val{key} defined in ieee_values.tex, written here from
-results_paper/, results_small_paper/, results_tune/ and results_edge/. A key that has no
+results_paper/, results_noenv_cost/, results_tune/ and results_edge/. A key that has no
 result yet prints as a red [VALUE: key] placeholder, so the paper can be built mid-run:
   python paper_assets.py
 """
@@ -19,7 +19,9 @@ import pandas as pd  # noqa: E402
 
 import design  # noqa: E402
 import pca_pipeline as pp  # noqa: E402
-from report_assets import TEXT, sig_flags, style  # noqa: E402
+import tune  # noqa: E402
+from sklearn.ensemble import RandomForestRegressor  # noqa: E402
+from sklearn.linear_model import PoissonRegressor, Ridge  # noqa: E402
 
 CODE_DIR = Path(__file__).resolve().parent
 MODELS = {"glm": "Poisson GLM", "rf": "RF", "xgb": "XGBoost", "stack_ridge": "Stacking"}
@@ -27,12 +29,16 @@ COLORS = {"glm": "#8e44ad", "rf": "#257de0", "xgb": "#f47230", "stack_ridge": "#
 MARKERS = {"glm": "^", "rf": "o", "xgb": "s", "stack_ridge": "D"}
 NAIVE = {"naive_ma7": "7-day mean", "naive_l1": "Previous day", "naive_l7": "Same day last week"}
 CONDITIONS = ["raw", "pca_0.80", "pca_0.90", "pca_0.95", "pca_0.99"]
-COND_LABEL = {"raw": "No PCA", "pca_0.80": "PCA 80\\,\\%", "pca_0.90": "PCA 90\\,\\%",
-              "pca_0.95": "PCA 95\\,\\%", "pca_0.99": "PCA 99\\,\\%"}
+COND_LABEL = {"raw": "350 lags, no PCA", "pca_0.80": "PCA 80\\,\\%", "pca_0.90": "PCA 90\\,\\%",
+              "pca_0.95": "PCA 95\\,\\%", "pca_0.99": "PCA 99\\,\\%",
+              "noenv": "No environmental lags"}
+NOENV = "noenv"  # condition name of the arm without environmental lags
+ENV_CONTRASTS = ("all vs none | seas 1 | raw", "all vs none | seas 1 | pca80")
 TAU_COLORS = {"raw": "#191919", "pca_0.80": "#84b9f3", "pca_0.90": "#338ced",
               "pca_0.95": "#1a5fb0", "pca_0.99": "#0b2e5c"}
 FOLDS = ["test2024", "test2025"]
 BOTTOM = r"\bottomrule"
+TEXT, GRID = "#191919", "#d9d9d9"
 README_DPI = 220  # PNG copies of paper figures shown in the repository README
 
 
@@ -47,6 +53,27 @@ def signed(x: float, nd: int = 2) -> str:
 def mark(flag: int) -> str:
     """Superscript for a seed-consistent change in MAE: + when PCA lowers it (better)."""
     return r"$^{+}$" if flag < 0 else (r"$^{-}$" if flag > 0 else "")
+
+
+def style(ax):
+    ax.grid(axis="y", color=GRID, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color("#888888")
+    ax.tick_params(colors=TEXT, labelsize=8)
+
+
+def sig_flags(boot: pd.DataFrame) -> pd.Series:
+    """Per (experiment, fold, condition, model, metric): sign of the paired delta when
+    its 95% bootstrap CI excludes zero in every seed, else 0."""
+    b = boot[boot["condition"] != "raw"].copy()
+    b["pos"], b["neg"] = b["delta_ci_low"] > 0, b["delta_ci_high"] < 0
+    g = b.groupby(["experiment", "fold", "condition", "model", "metric"])
+    n = g["seed"].nunique()
+    flag = np.where(g["pos"].sum() == n, 1, np.where(g["neg"].sum() == n, -1, 0))
+    return pd.Series(flag, index=n.index, name="flag")
 
 
 class Values(dict):
@@ -66,21 +93,6 @@ def data_values(vals: Values, panel: Path):
         vals[f"ntrain-{fold.name}"] = f"{len(tr):,}"
         vals[f"ntest-{fold.name}"] = f"{len(te):,}"
         vals[f"meany-{fold.name}"] = f(te[design.TARGET].mean(), 1)
-
-
-def variance_values(vals: Values, results: Path):
-    for fold in FOLDS:
-        p = results / f"pca_variance_pca_{fold}.csv"
-        if not p.exists():
-            continue
-        v = pd.read_csv(p)
-        vals[f"pcone-{fold}"] = f(100 * v["explained"].iloc[0], 1)
-        vals[f"pcfive-{fold}"] = f(100 * v["cumulative"].iloc[4], 1)
-        for tau in (0.80, 0.90, 0.95, 0.99):
-            vals[f"k-{fold}-{tau:.2f}"] = str(int((v["cumulative"] < tau).sum() + 1))
-        k = int(v["horn_retained"].sum())
-        vals[f"horn-{fold}"] = str(k)
-        vals[f"hornshare-{fold}"] = f(100 * v["cumulative"].iloc[k - 1], 0)
 
 
 def accuracy_values(vals: Values, metrics: pd.DataFrame, flags: pd.Series, exp: str,
@@ -105,8 +117,9 @@ def accuracy_values(vals: Values, metrics: pd.DataFrame, flags: pd.Series, exp: 
         learned = agg.loc[fold]["mae"].drop(index=list(NAIVE), level="model", errors="ignore")
         (bcond, bmodel), bmae = learned.idxmin(), learned.min()
         vals[f"{prefix}bestmae-{fold}"] = f(bmae)
-        vals[f"{prefix}bestmodel-{fold}"] = (MODELS[bmodel] + ("" if bcond == "raw" else
-                                             f" with {COND_LABEL[bcond]}"))
+        suffix = ("" if bcond == "raw" else " without environmental lags" if bcond == NOENV
+                  else f" with {COND_LABEL[bcond]}")
+        vals[f"{prefix}bestmodel-{fold}"] = MODELS[bmodel] + suffix
         vals[f"{prefix}bestgain-{fold}"] = f(100 * (ref - bmae) / ref, 1)
         trees = [(c, mo) for c in ("pca_0.80", "pca_0.90") for mo in ("rf", "xgb")]
         if all((fold, c, mo) in agg.index for c, mo in trees):
@@ -154,13 +167,131 @@ def tuning_values(vals: Values, tune: Path):
         vals[f"xgbtrees-{cond}"] = str(p["xgb"]["n_estimators"])
 
 
+def pair(a: float, b: float) -> str:
+    """One value when both test years agree, else '2024 / 2025'."""
+    return f(a, 0) if a == b else f"{f(a, 0)} / {f(b, 0)}"
+
+
+def tab_conditions(metrics: pd.DataFrame, out: Path):
+    m = metrics[metrics["model"].isin(MODELS)].fillna({"n_env_features": 0})
+    cols = m.groupby(["condition", "fold"])[["n_env_features", "n_features_total"]].first()
+    lines = []
+    for cond in [NOENV] + CONDITIONS:
+        if cond not in cols.index.get_level_values(0):
+            continue
+        c = cols.loc[cond]
+        what = ({NOENV: "none", "raw": "350 standardized lags"}[cond] if cond in (NOENV, "raw") else
+                f"components, {int(round(100 * float(cond[4:])))}\\,\\%")
+        lines.append(" & ".join([COND_LABEL[cond], what,
+                                 pair(*c.loc[FOLDS, "n_env_features"]),
+                                 pair(*c.loc[FOLDS, "n_features_total"])]) + r" \\")
+    (out / "ieee_conditions.tex").write_text("\n".join(lines + [BOTTOM]) + "\n")
+
+
+def _search_value(v) -> str:
+    if v is None:
+        return "none"
+    if isinstance(v, float) and abs(v - 1 / 3) < 1e-9:
+        return "1/3"
+    return f"{v:g}"
+
+
+SEARCH_NAMES = {"rf": {"max_features": "features per split", "min_samples_leaf": "minimum leaf size",
+                       "max_depth": "maximum depth"},
+                "xgb": {"max_depth": "maximum depth", "learning_rate": "learning rate",
+                        "min_child_weight": "minimum child weight", "subsample": "row subsampling",
+                        "colsample_bytree": "column subsampling",
+                        "reg_lambda": r"$L_2$ penalty $\lambda$"}}
+
+
+# XGBoost's documented booster defaults; XGBRegressor().get_params() reports them as None.
+XGB_DEFAULTS = {"max_depth": 6, "learning_rate": 0.3, "min_child_weight": 1, "subsample": 1.0,
+                "colsample_bytree": 1.0, "reg_lambda": 1.0}
+
+
+def library_defaults() -> dict:
+    rf = RandomForestRegressor().get_params()
+    return {"rf": {k: rf[k] for k in tune.RF_SPACE}, "xgb": XGB_DEFAULTS,
+            "glm": PoissonRegressor().alpha, "ridge": Ridge().alpha}
+
+
+def _candidates(values, default) -> str:
+    """Candidate list with the library default in bold."""
+    return ", ".join(rf"\textbf{{{_search_value(v)}}}" if v == default else _search_value(v)
+                     for v in values)
+
+
+def tab_search(vals: Values, out: Path):
+    """Search space as defined in tune.py, library defaults in bold; the combination counts and
+    a default that was not searched go to the values file."""
+    dflt = library_defaults()
+    lo, hi = np.log10(tune.GLM_ALPHAS[[0, -1]])
+    glm_dflt = (rf", incl.\ \textbf{{{_search_value(dflt['glm'])}}}"
+                if np.isclose(tune.GLM_ALPHAS, dflt["glm"]).any() else "")
+    lines = [rf"GLM & $L_2$ penalty $\alpha$ & {len(tune.GLM_ALPHAS)} values, "
+             rf"$10^{{{lo:.0f}}}$ to {'10' if hi == 1 else f'$10^{{{hi:.0f}}}$'}{glm_dflt} \\",
+             r"\midrule"]
+    missing = [(SEARCH_NAMES["xgb"][k], v) for k, v in dflt["xgb"].items()
+               if v not in tune.XGB_SPACE[k]]
+    vals["xgbdefaultmissing"] = "; ".join(f"{name}, {_search_value(v)}" for name, v in missing)
+    for model, space in (("rf", tune.RF_SPACE), ("xgb", tune.XGB_SPACE)):
+        n = len(space) + (model == "xgb")
+        rows = [(SEARCH_NAMES[model][k], _candidates(values, dflt[model][k]))
+                for k, values in space.items()]
+        if model == "xgb":
+            rows.append(("number of trees", "early stopping on 2023"))
+        for i, (name, values) in enumerate(rows):
+            head = rf"\multirow{{{n}}}{{*}}{{{MODELS[model]}}}" if i == 0 else ""
+            lines.append(f"{head} & {name} & {values} \\\\")
+        lines.append(r"\midrule")
+        vals[f"ncombos-{model}"] = f"{int(np.prod([len(v) for v in space.values()])):,}".replace(",", r"\,")
+    lines.append(rf"Stacking & Ridge $\alpha$ & \textbf{{{_search_value(dflt['ridge'])}}} (fixed) \\")
+    (out / "ieee_search.tex").write_text("\n".join(lines + [BOTTOM]) + "\n")
+
+
+def tab_selected(vals: Values, tune_dir: Path, noenv_tune: Path, out: Path):
+    """Configurations chosen on the 2023 validation year; XGBoost cells give the tree count."""
+    params = json.loads((tune_dir / "tuned_params.json").read_text())
+    if (noenv_tune / "tuned_params.json").exists():
+        params[NOENV] = json.loads((noenv_tune / "tuned_params.json").read_text())[NOENV]
+    conds = [c for c in [NOENV] + CONDITIONS if c in params]
+    trials = pd.read_csv(tune_dir / "tune_trials.csv")
+    rf = trials[(trials["model"] == "rf") & (trials["condition"] == "raw")]
+    vals["ndistinct-rf"] = str(rf["params"].nunique())
+    lines = []
+    for model in ("glm", "rf", "xgb"):
+        configs = {}
+        for cond in conds:
+            p = dict(params[cond][model])
+            trees = p.pop("n_estimators", None)
+            key = json.dumps(p, sort_keys=True)
+            configs.setdefault(key, (p, {}))[1][cond] = trees
+        rows = sorted(configs.values(), key=lambda x: [str(v) for v in x[0].values()])
+        if model == "glm":
+            rows = sorted(rows, key=lambda x: x[0]["alpha"])
+        for i, (p, won) in enumerate(rows):
+            if model == "glm":
+                label = rf"$\alpha={p['alpha']:.2g}$"
+            else:
+                order = tune.RF_SPACE if model == "rf" else tune.XGB_SPACE
+                label = ", ".join(_search_value(p[k]) for k in order)
+            cells = [("" if c not in won else (str(won[c]) if model == "xgb" else r"\checkmark"))
+                     for c in conds]
+            short = {"glm": "GLM", "rf": "RF", "xgb": "XGBoost"}[model]
+            head = rf"\multirow{{{len(rows)}}}{{*}}{{{short}}}" if i == 0 else ""
+            lines.append(" & ".join([head, label] + cells) + r" \\")
+        lines.append(r"\midrule")
+    (out / "ieee_selected.tex").write_text("\n".join(lines[:-1] + [BOTTOM]) + "\n")
+
+
 def tab_accuracy(metrics: pd.DataFrame, flags: pd.Series, out: Path):
     agg = metrics.groupby(["fold", "condition", "model"])["mae"].mean()
     folds = [fo for fo in FOLDS if fo in agg.index.get_level_values("fold")]
     best = {fo: agg.loc[fo].drop(index=list(NAIVE), level="model", errors="ignore").min()
             for fo in folds}
     lines = []
-    for cond in CONDITIONS:
+    present = set(agg.index.get_level_values("condition"))
+    for cond in [c for c in [NOENV] + CONDITIONS if c in present]:
         cells = [COND_LABEL[cond]]
         for fo in FOLDS:
             for mod in MODELS:
@@ -194,9 +325,9 @@ def tab_cost(metrics: pd.DataFrame, out: Path, fold: str = "test2025"):
     agg = m.groupby(["condition", "model"]).mean(numeric_only=True)
     per_cond = m.groupby("condition").mean(numeric_only=True)
     lines = []
-    for cond in CONDITIONS:
+    for cond in [c for c in [NOENV] + CONDITIONS if c in per_cond.index]:
         c = per_cond.loc[cond]
-        cells = [COND_LABEL[cond], f(c["n_env_features"], 0), f(c["fit_time_stack_s"], 0),
+        cells = [COND_LABEL[cond], f(np.nan_to_num(c["n_env_features"]), 0), f(c["fit_time_stack_s"], 0),
                  f(c["ram_infer_peak_mb_t1"], 1)]
         cells += [f(agg.loc[(cond, mod), "ram_model_loaded_mb_t1"], 0) for mod in MODELS]
         cells += [f(agg.loc[(cond, mod), "infer_day_median_ms_t1"], 1) for mod in MODELS]
@@ -306,40 +437,6 @@ def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path,
     plt.close(fig_)
 
 
-def fig_variance(results: Path, out: Path):
-    fig, ax = plt.subplots(figsize=(3.45, 2.1))
-    for fold, color, marker in zip(FOLDS, ("#f47230", "#00b894"), ("s", "D")):
-        p = results / f"pca_variance_pca_{fold}.csv"
-        if not p.exists():
-            continue
-        v = pd.read_csv(p)
-        ax.plot(v["component"], v["cumulative"], color=color, linewidth=1.6, marker=marker,
-                markevery=[0, 9, 49, 99, 199], markersize=4,
-                label=f"Training 2022–{int(fold[-4:]) - 1}")
-        k = int(v["horn_retained"].sum())
-        ax.plot(k, v["cumulative"].iloc[k - 1], marker="*", markersize=9, color=color,
-                markeredgecolor=TEXT, markeredgewidth=0.5, linestyle="none", zorder=5)
-    ax.plot([], [], marker="*", markersize=8, color="white", markeredgecolor=TEXT,
-            linestyle="none", label="Horn's parallel analysis")
-    for t in (0.80, 0.90, 0.95, 0.99):
-        ax.axhline(t, color="#888888", linewidth=0.6, linestyle=":")
-        ax.text(380, t, f"{int(t * 100)}%", va="center", ha="left", fontsize=6, color=TEXT)
-    ax.set_xscale("log")
-    ax.set_xlim(1, 350)
-    ticks = [1, 2, 5, 10, 20, 50, 100, 200, 350]
-    ax.set_xticks(ticks, [str(t) for t in ticks])
-    ax.minorticks_off()
-    ax.set_ylim(0.45, 1.005)
-    ax.set_xlabel("Number of principal components", fontsize=7, color=TEXT)
-    ax.set_ylabel("Cumulative explained variance", fontsize=7, color=TEXT)
-    style(ax)
-    ax.tick_params(labelsize=6)
-    ax.legend(fontsize=6, frameon=False, loc="lower right")
-    fig.tight_layout(pad=0.3)
-    fig.savefig(out / "ieee_variance.pdf")
-    plt.close(fig)
-
-
 def fig_delta(summary: pd.DataFrame, out: Path, docs: Path | None = None):
     """PCA-minus-raw MAE per model and tau, mean +- SD of the seed-paired difference."""
     s = summary[(summary["experiment"] == "pca") & (summary["metric"] == "mae")
@@ -370,77 +467,53 @@ def fig_delta(summary: pd.DataFrame, out: Path, docs: Path | None = None):
     plt.close(fig)
 
 
-# Tree models only: below one year of training the GLM, and the stack that contains it,
-# diverged on some seeds (see small_values, key sglmmax), which would flatten the axis.
-SMALL_MODELS = ("rf", "xgb")
+def noenv_flags(contrasts: pd.DataFrame) -> pd.Series:
+    """Flags of the no-environment arm against the full lags, in sig_flags' convention:
+    -1 when dropping the lags lowers the MAE in every seed (95 % CI excludes zero)."""
+    c = contrasts[contrasts["contrast"] == ENV_CONTRASTS[0]]
+    g = c.groupby(["fold", "model"])
+    # contrast = MAE(with lags) - MAE(without), so a positive CI means dropping them helps
+    flag = np.where(g["lo"].apply(lambda s: (s > 0).all()), -1,
+                    np.where(g["hi"].apply(lambda s: (s < 0).all()), 1, 0))
+    idx = pd.MultiIndex.from_tuples([("pca", fo, NOENV, mo, "mae") for fo, mo in g.size().index],
+                                    names=["experiment", "fold", "condition", "model", "metric"])
+    return pd.Series(flag, index=idx, name="flag")
 
 
-def fig_small(metrics: pd.DataFrame, out: Path, conds=("raw", "pca_0.80", "pca_0.90", "pca_0.99")):
-    m = metrics[metrics["model"].isin(SMALL_MODELS)]
-    agg = m.groupby(["train_days", "condition", "model"])["mae"].agg(["mean", "std"])
-    naive = metrics[metrics["model"] == "naive_ma7"]["mae"].mean()
-    days = sorted(m["train_days"].unique())
-    fig, axes = plt.subplots(1, len(SMALL_MODELS), figsize=(3.5, 2.3), sharey=True)
-    for ax, model in zip(axes, SMALL_MODELS):
-        for cond in conds:
-            a = agg.xs((cond, model), level=("condition", "model")).reindex(days)
-            ax.errorbar(days, a["mean"], yerr=a["std"], color=TAU_COLORS[cond],
-                        marker="s" if cond == "raw" else "o", markersize=3,
-                        linewidth=1.8 if cond == "raw" else 1.2, capsize=1.5,
-                        label=COND_LABEL[cond].replace("\\,\\%", "%"),
-                        zorder=3 if cond == "raw" else 2)
-        ax.axhline(naive, color="#888888", linewidth=0.8, linestyle="--")
-        ax.set_xscale("log")
-        ax.set_xticks(days, [str(int(d)) for d in days])
-        ax.minorticks_off()
-        ax.set_title(MODELS[model], fontsize=7, color=TEXT)
-        style(ax)
-        ax.tick_params(labelsize=6)
-    axes[0].set_ylabel("MAE, test 2025", fontsize=7, color=TEXT)
-    axes[0].plot([], [], color="#888888", linewidth=0.8, linestyle="--", label="7-day mean")
-    fig.supxlabel("Training days drawn from 2024", fontsize=7, color=TEXT, y=0.02)
-    handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, fontsize=6, frameon=False, loc="upper center", ncol=3)
-    fig.tight_layout(rect=(0, 0.04, 1, 0.80), pad=0.3)
-    fig.savefig(out / "ieee_small.pdf")
-    plt.close(fig)
-
-
-def small_values(vals: Values, metrics: pd.DataFrame, flags: pd.Series):
-    m = metrics.copy()
-    m["fold"] = "d" + m["fold"].str.replace("days", "").str.lstrip("0")
-    fl = {(e, "d" + fo.replace("days", "").lstrip("0"), c, mo, me): v
-          for (e, fo, c, mo, me), v in flags.items()}
-    accuracy_values(vals, m, pd.Series(fl, dtype=float), "small", prefix="s")
-    per = m[m["model"].isin(MODELS)].groupby(["fold", "condition"]).mean(numeric_only=True)
-    for (fold, cond), row in per.iterrows():
-        vals[f"sfit-{fold}-{cond}"] = f(row["fit_time_stack_s"], 0)
-        vals[f"srows-{fold}"] = f"{row['n_train']:,.0f}"
-    vals["ninneralphas"] = str(len(pp.GLM_INNER_ALPHAS))
-    short = metrics[(metrics["model"] == "glm") & (metrics["train_days"] < 365)]
-    if len(short):
-        worst = short["mae"].max()
-        vals["sglmmax"] = f"$10^{{{int(np.floor(np.log10(worst)))}}}$"
-    if "glm_alpha" in m:
-        # Penalty chosen per training set (--glm-inner-alpha): median over seeds, and how
-        # many seeds hit the top of the grid (the GLM then predicts almost a constant).
-        glm = m[m["model"] == "glm"].groupby(["fold", "condition"])["glm_alpha"]
-        for (fold, cond), a in glm:
-            vals[f"salpha-{fold}-{cond}"] = f"{a.median():.2g}"
-            vals[f"salphatop-{fold}-{cond}"] = str(int((a >= pp.GLM_INNER_ALPHAS[-1]).sum()))
+def noenv_values(vals: Values, noenv: pd.DataFrame, paper: pd.DataFrame, contrasts: pd.DataFrame):
+    """Training cost of the no-environment arm, and the largest gain the lags could bring."""
+    fit = lambda m: m[m["model"].isin(MODELS)].groupby("fold")["fit_time_stack_s"].mean()
+    nfit, raw = fit(noenv), fit(paper[paper["condition"] == "raw"])
+    for fold in nfit.index:
+        vals[f"fit-{fold}-{NOENV}"] = f(nfit[fold], 0)
+        vals[f"fitcut-{fold}-{NOENV}"] = f(100 * (1 - nfit[fold] / raw[fold]), 0)
+    # Lowest lower bound of MAE(with lags) - MAE(without) over models, years and seeds,
+    # with and without PCA: no gain larger than this is compatible with any interval.
+    # Rounded up, so the stated bound stays true.
+    lo = contrasts[contrasts["contrast"].isin(ENV_CONTRASTS)]["lo"].min()
+    vals["envgainmax"] = f(np.ceil(100 * max(-lo, 0.0)) / 100)
+    tree = noenv[noenv["model"] != "glm"].groupby(["fold", "model"])["mae"].mean()
+    ref = paper[(paper["condition"] == "raw")].groupby(["fold", "model"])["mae"].mean()
+    vals["noenvtreemax"] = f(np.ceil(100 * (tree - ref.loc[tree.index]).abs().max()) / 100)
+    vals["ncols-noenv"] = f(noenv["n_features_total"].dropna().iloc[0], 0)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--results", type=Path, default=CODE_DIR / "results_paper")
-    p.add_argument("--small", type=Path, default=CODE_DIR / "results_small_paper")
     p.add_argument("--tune", type=Path, default=CODE_DIR / "results_tune")
+    p.add_argument("--tune-noenv", type=Path, default=CODE_DIR / "results_tune_noenv")
     p.add_argument("--edge", type=Path, default=CODE_DIR / "results_edge")
     p.add_argument("--compress", type=Path, default=CODE_DIR / "results_compress")
     p.add_argument("--edge-compress", type=Path, default=CODE_DIR / "results_edge_compress",
                    help="laptop measurements of the reduced models")
     p.add_argument("--robust", type=Path, default=CODE_DIR / "results_ar",
                    help="default-hyperparameter run, reported as a robustness check")
+    p.add_argument("--noenv", type=Path, default=CODE_DIR / "results_noenv_cost",
+                   help="arm without environmental lags (reported as a row of Table I)")
+    p.add_argument("--contrasts", type=Path,
+                   default=CODE_DIR / "results_env_contrast" / "env_contrasts_by_seed.csv",
+                   help="env_contrast.py output: paired contrasts of the lags against none")
     p.add_argument("--panel", type=Path, default=CODE_DIR / "panel_hospital_daily.csv")
     p.add_argument("--fig", type=Path, default=CODE_DIR.parent / "figuras")
     p.add_argument("--tab", type=Path, default=CODE_DIR.parent / "secciones" / "tablas")
@@ -454,28 +527,43 @@ def main():
     vals = Values()
 
     data_values(vals, args.panel)
-    variance_values(vals, args.results)
-    fig_variance(args.results, args.fig)
     tuning_values(vals, args.tune)
 
     metrics = pd.read_csv(args.results / "metrics.csv")
     flags = sig_flags(pd.read_csv(args.results / "bootstrap_ci.csv"))
-    accuracy_values(vals, metrics, flags, "pca")
+    accuracy = metrics
+    if (args.noenv / "metrics.csv").exists():
+        noenv = pd.read_csv(args.noenv / "metrics.csv")
+        # Runs with --env none name their only condition "raw"; older --no-env runs used "noenv".
+        if NOENV not in set(noenv["condition"]):
+            noenv["condition"] = noenv["condition"].replace({"raw": NOENV})
+        noenv = noenv[(noenv["condition"] == NOENV) & noenv["model"].isin(MODELS)]
+        contrasts = pd.read_csv(args.contrasts)
+        accuracy = pd.concat([metrics, noenv], ignore_index=True)
+        flags = pd.concat([flags, noenv_flags(contrasts)])
+        noenv_values(vals, noenv, metrics, contrasts)
+    else:
+        print(f"no no-environment arm in {args.noenv}")
+    accuracy_values(vals, accuracy, flags, "pca")
     cost_values(vals, metrics)
-    tab_accuracy(metrics, flags, args.tab)
-    tab_cost(metrics, args.tab)
+    tab_accuracy(accuracy, flags, args.tab)
+    tab_conditions(accuracy, args.tab)
+    tab_search(vals, args.tab)
+    tab_selected(vals, args.tune, args.tune_noenv, args.tab)
+    tab_cost(accuracy, args.tab)
     fig_delta(pd.read_csv(args.results / "seed_summary.csv"), args.fig, args.docs)
 
     if (args.robust / "metrics.csv").exists():
         rm = pd.read_csv(args.robust / "metrics.csv")
         accuracy_values(vals, rm, sig_flags(pd.read_csv(args.robust / "bootstrap_ci.csv")),
                         "pca", prefix="r")
-    if (args.small / "metrics.csv").exists():
-        sm = pd.read_csv(args.small / "metrics.csv")
-        fig_small(sm, args.fig)
-        small_values(vals, sm, sig_flags(pd.read_csv(args.small / "bootstrap_ci.csv")))
-    else:
-        print(f"no small-data results in {args.small}")
+        rfit = rm[rm["model"].isin(MODELS)].groupby(["fold", "condition"]).mean(numeric_only=True)
+        for (fold, cond), row in rfit.iterrows():
+            vals[f"rfit-{fold}-{cond}"] = f(row["fit_time_stack_s"], 0)
+            vals[f"rncols-{fold}-{cond}"] = f(row["n_features_total"], 0)
+            if cond != "raw":
+                vals[f"rfitcut-{fold}-{cond}"] = f(100 * (1 - row["fit_time_stack_s"]
+                                                         / rfit.loc[(fold, "raw"), "fit_time_stack_s"]), 0)
     if (args.edge / "edge_raw.csv").exists():
         edge_assets(vals, args.edge, args.tab)
     if (args.edge_compress / "edge_raw.csv").exists():

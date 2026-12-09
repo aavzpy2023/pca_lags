@@ -1,0 +1,21 @@
+{
+  "raw": {
+    "glm": {
+      "alpha": 0.1
+    },
+    "rf": {
+      "max_features": 0.3333333333333333,
+      "min_samples_leaf": 1,
+      "max_depth": 12
+    },
+    "xgb": {
+      "max_depth": 8,
+      "learning_rate": 0.02,
+      "min_child_weight": 1,
+      "subsample": 0.8,
+      "colsample_bytree": 0.5,
+      "reg_lambda": 0.5,
+      "n_estimators": 523
+    }
+  }
+}
