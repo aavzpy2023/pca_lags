@@ -1,6 +1,6 @@
 <div align="center">
 
-# Do Environmental Sensor Feeds Improve Next-Day Respiratory Emergency Forecasts on Edge Hardware?
+# Do Weather and Air-Quality Data Feeds Improve Next-Day Respiratory Emergency Forecasts for IoT Health Services?
 
 **Do 350 lagged weather and air-quality readings make hospital-level forecasts of respiratory
 emergency visits more accurate, and what do they cost to train and serve?**
@@ -38,7 +38,7 @@ must receive each variable at many lags: here **10 weather variables × 28 lags 
 14 lags = 350 correlated inputs** per hospital and day, fed by public monitoring networks.
 
 This repository holds the code, data, results and manuscript of a study that tests whether
-those sensor feeds help a next-day forecaster that already knows recent visits and the
+those data feeds help a next-day forecaster that already knows recent visits and the
 calendar. The same models are trained **without** the environmental lags, **with** all 350,
 and with their **principal components** (PCA), and the study measures accuracy, training
 cost on a 24-core server, and serving cost on a 15 W laptop processor used as edge hardware.
@@ -234,8 +234,8 @@ previous seven days. It holds counts only; the raw snapshots are not distributed
 ```bibtex
 @misc{vinajerazamora2026pcalags,
   author = {Vinajera-Zamora, Andrey and Montejo-Sanchez, Samuel and Arias-Carrasco, Raul},
-  title  = {Do Environmental Sensor Feeds Improve Next-Day Respiratory Emergency Forecasts
-            on Edge Hardware?},
+  title  = {Do Weather and Air-Quality Data Feeds Improve Next-Day Respiratory Emergency
+            Forecasts for IoT Health Services?},
   year   = {2026},
   note   = {Manuscript prepared for IEEE LatinIoT 2027. Code and data:
             https://github.com/aavzpy2023/pca_lags}
