@@ -435,12 +435,12 @@ def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path,
     ax.set_xlim(0.1, 250)
     ax.set_ylim(4.95, 5.8)
     ax.set_xlabel("Serialized size (MB), log scale", fontsize=7, color=TEXT)
-    ax.set_ylabel("MAE, test 2025", fontsize=7, color=TEXT)
+    ax.set_ylabel("MAE (2025)", fontsize=7, color=TEXT)
     style(ax)
     ax.tick_params(labelsize=6)
     fig_.legend(*ax.get_legend_handles_labels(), fontsize=5.5, frameon=False, ncol=3,
                 loc="upper center")
-    fig_.tight_layout(rect=(0, 0, 1, 0.82), pad=0.3)
+    fig_.tight_layout(rect=(0.015, 0, 1, 0.82), pad=0.3)
     fig_.savefig(fig / "ieee_compress.pdf")
     if docs:
         fig_.savefig(docs / "model_reduction.png", dpi=README_DPI)
@@ -508,6 +508,10 @@ def noenv_values(vals: Values, noenv: pd.DataFrame, paper: pd.DataFrame, block: 
     # the stated bound stays true.
     env = block[block["contrast"] == "env"]
     vals["envgainmax"] = f(np.ceil(100 * max(-env["lo"].min(), 0.0)) / 100)
+    for _, r in env.iterrows():
+        key = f"envloss-{r['fold']}-{r['condition']}-{r['model']}"
+        for part, x in (("", r["delta"]), ("-lo", r["lo"]), ("-hi", r["hi"])):
+            vals[key + part] = signed(x, 3) if x < 0 else f(x, 3)
     ret = block[block["contrast"] == "retention"]
     vals["retainpct"] = f(100 * bc.F, 0)
     vals["envmarginmin"] = f(np.floor(1000 * ret["margin"].min()) / 1000, 3)
