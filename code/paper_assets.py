@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+import block_contrast as bc  # noqa: E402
 import design  # noqa: E402
 import pca_pipeline as pp  # noqa: E402
 import tune  # noqa: E402
@@ -33,7 +34,6 @@ COND_LABEL = {"raw": "350 lags, no PCA", "pca_0.80": "PCA 80\\,\\%", "pca_0.90":
               "pca_0.95": "PCA 95\\,\\%", "pca_0.99": "PCA 99\\,\\%",
               "noenv": "No environmental lags"}
 NOENV = "noenv"  # condition name of the arm without environmental lags
-ENV_CONTRASTS = ("all vs none | seas 1 | raw", "all vs none | seas 1 | pca80")
 TAU_COLORS = {"raw": "#191919", "pca_0.80": "#84b9f3", "pca_0.90": "#338ced",
               "pca_0.95": "#1a5fb0", "pca_0.99": "#0b2e5c"}
 FOLDS = ["test2024", "test2025"]
@@ -51,7 +51,7 @@ def signed(x: float, nd: int = 2) -> str:
 
 
 def mark(flag: int) -> str:
-    """Superscript for a seed-consistent change in MAE: + when PCA lowers it (better)."""
+    """Superscript for a significant change in MAE: + when the condition lowers it (better)."""
     return r"$^{+}$" if flag < 0 else (r"$^{-}$" if flag > 0 else "")
 
 
@@ -63,17 +63,6 @@ def style(ax):
     for side in ("left", "bottom"):
         ax.spines[side].set_color("#888888")
     ax.tick_params(colors=TEXT, labelsize=8)
-
-
-def sig_flags(boot: pd.DataFrame) -> pd.Series:
-    """Per (experiment, fold, condition, model, metric): sign of the paired delta when
-    its 95% bootstrap CI excludes zero in every seed, else 0."""
-    b = boot[boot["condition"] != "raw"].copy()
-    b["pos"], b["neg"] = b["delta_ci_low"] > 0, b["delta_ci_high"] < 0
-    g = b.groupby(["experiment", "fold", "condition", "model", "metric"])
-    n = g["seed"].nunique()
-    flag = np.where(g["pos"].sum() == n, 1, np.where(g["neg"].sum() == n, -1, 0))
-    return pd.Series(flag, index=n.index, name="flag")
 
 
 class Values(dict):
@@ -93,6 +82,26 @@ def data_values(vals: Values, panel: Path):
         vals[f"ntrain-{fold.name}"] = f"{len(tr):,}"
         vals[f"ntest-{fold.name}"] = f"{len(te):,}"
         vals[f"meany-{fold.name}"] = f(te[design.TARGET].mean(), 1)
+    raw = pd.read_csv(panel, usecols=["date", "reported"])
+    raw = raw[raw["date"].between("2022-01-01", "2025-12-31")]
+    vals["nhospdays"] = f"{len(raw):,}"
+    vals["nunreported"] = str(int((~raw["reported"]).sum()))
+
+
+def assignment_values(vals: Values, shares: pd.DataFrame):
+    """Ranges over variables of the share of commune-days per assignment method (assignment_shares.py)."""
+    rain = shares["variable"] == "lluvia_mm"
+    station, filled = shares[~rain & (shares["method"] < 3)], shares[~rain & (shares["method"] == 3)]
+    for m, key in [(0, "measured"), (1, "interp"), (2, "extrap")]:
+        s = station[station["method"] == m]
+        vals[f"as-{key}"] = f"{s['share_pct'].min():.0f}--{s['share_pct'].max():.0f}"
+        if m == 2:
+            vals["as-extrap-km"] = f"{s['mean_dist_km'].min():.0f}--{s['mean_dist_km'].max():.0f}"
+    vals["as-filled"] = f(filled["share_pct"].max(), 1)
+    r = shares[rain].set_index("method")
+    vals["as-rain-interp"] = f(r.loc[1, "share_pct"], 0)
+    vals["as-rain-extrap"] = f(r.loc[2, "share_pct"], 0)
+    vals["as-rain-km"] = f(r.loc[2, "mean_dist_km"], 0)
 
 
 def accuracy_values(vals: Values, metrics: pd.DataFrame, flags: pd.Series, exp: str,
@@ -125,7 +134,8 @@ def accuracy_values(vals: Values, metrics: pd.DataFrame, flags: pd.Series, exp: 
         if all((fold, c, mo) in agg.index for c, mo in trees):
             worst = max(abs(agg.loc[(fold, c, mo), "mae"] - agg.loc[(fold, "raw", mo), "mae"])
                         for c, mo in trees)
-            vals[f"{prefix}treemax-{fold}"] = f(worst)
+            # The paper states it as a bound ("within x"), so round up.
+            vals[f"{prefix}treemax-{fold}"] = f(np.ceil(100 * worst) / 100)
         for (cond, model), row in agg.loc[fold].iterrows():
             if model in MODELS:
                 vals[f"{prefix}gain-{fold}-{cond}-{model}"] = f(100 * (ref - row["mae"]) / ref, 1)
@@ -437,10 +447,9 @@ def compress_assets(vals: Values, comp: Path, metrics: pd.DataFrame, fig: Path,
     plt.close(fig_)
 
 
-def fig_delta(summary: pd.DataFrame, out: Path, docs: Path | None = None):
-    """PCA-minus-raw MAE per model and tau, mean +- SD of the seed-paired difference."""
-    s = summary[(summary["experiment"] == "pca") & (summary["metric"] == "mae")
-                & summary["model"].isin(MODELS) & (summary["condition"] != "raw")]
+def fig_delta(block: pd.DataFrame, out: Path, docs: Path | None = None):
+    """PCA-minus-raw MAE per model and tau: seed-averaged difference and 95 % block-bootstrap CI."""
+    s = block[(block["contrast"] == "pca_vs_raw") & block["model"].isin(MODELS)]
     folds = [fo for fo in FOLDS if fo in s["fold"].unique()]
     fig, axes = plt.subplots(1, len(folds), figsize=(3.45, 1.9), sharey=True, squeeze=False)
     taus = CONDITIONS[1:]
@@ -448,7 +457,8 @@ def fig_delta(summary: pd.DataFrame, out: Path, docs: Path | None = None):
     for ax, fold in zip(axes[0], folds):
         for k, model in enumerate(MODELS):
             a = s[(s["fold"] == fold) & (s["model"] == model)].set_index("condition").reindex(taus)
-            ax.errorbar(x + (k - 1.5) * 0.1, a["delta_vs_raw_mean"], yerr=a["delta_vs_raw_sd"],
+            yerr = [a["delta"] - a["lo"], a["hi"] - a["delta"]]
+            ax.errorbar(x + (k - 1.5) * 0.1, a["delta"], yerr=yerr,
                         color=COLORS[model], marker=MARKERS[model], markersize=3.5,
                         linewidth=1.2, capsize=1.5, label=MODELS[model])
         ax.axhline(0, color="#888888", linewidth=0.7)
@@ -467,35 +477,73 @@ def fig_delta(summary: pd.DataFrame, out: Path, docs: Path | None = None):
     plt.close(fig)
 
 
-def noenv_flags(contrasts: pd.DataFrame) -> pd.Series:
-    """Flags of the no-environment arm against the full lags, in sig_flags' convention:
-    -1 when dropping the lags lowers the MAE in every seed (95 % CI excludes zero)."""
-    c = contrasts[contrasts["contrast"] == ENV_CONTRASTS[0]]
-    g = c.groupby(["fold", "model"])
-    # contrast = MAE(with lags) - MAE(without), so a positive CI means dropping them helps
-    flag = np.where(g["lo"].apply(lambda s: (s > 0).all()), -1,
-                    np.where(g["hi"].apply(lambda s: (s < 0).all()), 1, 0))
-    idx = pd.MultiIndex.from_tuples([("pca", fo, NOENV, mo, "mae") for fo, mo in g.size().index],
+def block_flags(block: pd.DataFrame) -> pd.Series:
+    """Flags in sig_flags' convention from block_contrast.py: sign of MAE(condition) - MAE(raw)
+    when its 95 % interval excludes zero, else 0. The arm without lags enters through its
+    contrast against the uncompressed lags, which block_contrast stores as raw - none."""
+    pca = block[block["contrast"] == "pca_vs_raw"]
+    env = block[(block["contrast"] == "env") & (block["condition"] == "raw")]
+    env = env.assign(condition=NOENV, lo=-env["hi"], hi=-env["lo"])
+    b = pd.concat([pca, env])
+    flag = np.where(b["lo"] > 0, 1, np.where(b["hi"] < 0, -1, 0))
+    idx = pd.MultiIndex.from_arrays([["pca"] * len(b), b["fold"], b["condition"], b["model"],
+                                     ["mae"] * len(b)],
                                     names=["experiment", "fold", "condition", "model", "metric"])
     return pd.Series(flag, index=idx, name="flag")
 
 
-def noenv_values(vals: Values, noenv: pd.DataFrame, paper: pd.DataFrame, contrasts: pd.DataFrame):
-    """Training cost of the no-environment arm, and the largest gain the lags could bring."""
+def noenv_values(vals: Values, noenv: pd.DataFrame, paper: pd.DataFrame, block: pd.DataFrame):
+    """Training cost of the no-environment arm, the largest gain the lags could bring, and
+    the retention test of block_contrast.py (lags raw and tau = 0.80, every model and year)."""
     fit = lambda m: m[m["model"].isin(MODELS)].groupby("fold")["fit_time_stack_s"].mean()
     nfit, raw = fit(noenv), fit(paper[paper["condition"] == "raw"])
     for fold in nfit.index:
         vals[f"fit-{fold}-{NOENV}"] = f(nfit[fold], 0)
         vals[f"fitcut-{fold}-{NOENV}"] = f(100 * (1 - nfit[fold] / raw[fold]), 0)
-    # Lowest lower bound of MAE(with lags) - MAE(without) over models, years and seeds,
-    # with and without PCA: no gain larger than this is compatible with any interval.
-    # Rounded up, so the stated bound stays true.
-    lo = contrasts[contrasts["contrast"].isin(ENV_CONTRASTS)]["lo"].min()
-    vals["envgainmax"] = f(np.ceil(100 * max(-lo, 0.0)) / 100)
+    lat = noenv.groupby(["fold", "model"])["infer_day_median_ms_t1"].mean()
+    for (fold, model), ms in lat.items():
+        vals[f"lat-{fold}-{NOENV}-{model}"] = f(ms, 1)
+    # Lowest lower bound of MAE(with lags) - MAE(without) over models, years and lag
+    # conditions: no gain larger than this is compatible with any interval. Rounded up, so
+    # the stated bound stays true.
+    env = block[block["contrast"] == "env"]
+    vals["envgainmax"] = f(np.ceil(100 * max(-env["lo"].min(), 0.0)) / 100)
+    ret = block[block["contrast"] == "retention"]
+    vals["retainpct"] = f(100 * bc.F, 0)
+    vals["envmarginmin"] = f(np.floor(1000 * ret["margin"].min()) / 1000, 3)
+    vals["envmarginmax"] = f(np.ceil(1000 * ret["margin"].max()) / 1000, 3)
+    vals["envretainpass"] = str(int((ret["hi"] < 0).sum()))
+    vals["envretainn"] = str(len(ret))
+    vals["envthetahi"] = signed(np.ceil(1000 * ret["hi"].max()) / 1000, 3)
+    vals["nboot"] = f"{bc.N_BOOT:,}".replace(",", r"\,")
+    vals["blocklen"] = str(bc.BLOCK)
     tree = noenv[noenv["model"] != "glm"].groupby(["fold", "model"])["mae"].mean()
     ref = paper[(paper["condition"] == "raw")].groupby(["fold", "model"])["mae"].mean()
     vals["noenvtreemax"] = f(np.ceil(100 * (tree - ref.loc[tree.index]).abs().max()) / 100)
     vals["ncols-noenv"] = f(noenv["n_features_total"].dropna().iloc[0], 0)
+
+
+def error_scale_values(vals: Values, scale: pd.DataFrame):
+    """WAPE, Poisson noise floor and winter contrasts of error_scale.py. "best" is the learned
+    model and condition with the lowest MAE of the year (same ranking as WAPE)."""
+    for fold, d in scale.groupby("fold"):
+        one = lambda s: float(d.loc[d["stat"] == s, "value"].iloc[0])
+        by = lambda s: d[d["stat"] == s].set_index(["condition", "model"])["value"]
+        wape = by("wape")
+        best = wape[wape.index.get_level_values("model").isin(MODELS)].idxmin()
+        floor, meany = one("floor"), one("meany")
+        vals[f"wape-{fold}-best"] = f(100 * wape[best], 1)
+        vals[f"wape-{fold}-ma7"] = f(100 * wape[("raw", "naive_ma7")], 1)
+        vals[f"floor-{fold}"] = f(floor)
+        vals[f"floorwape-{fold}"] = f(100 * floor / meany, 1)
+        vals[f"floorgap-{fold}"] = f(wape[best] * meany - floor)
+        vals[f"maewinter-{fold}-best"] = f(by("mae_winter")[best])
+        vals[f"maerest-{fold}-best"] = f(by("mae_rest")[best])
+    env = scale[scale["stat"] == "env_winter"]
+    vals["envwintersig"] = str(int(((env["lo"] > 0) | (env["hi"] < 0)).sum()))
+    vals["envwintern"] = str(len(env))
+    # Largest winter gain from the lags compatible with any interval, rounded up.
+    vals["envwintergainmax"] = f(np.ceil(100 * max(-env["lo"].min(), 0.0)) / 100)
 
 
 def main():
@@ -511,10 +559,19 @@ def main():
                    help="default-hyperparameter run, reported as a robustness check")
     p.add_argument("--noenv", type=Path, default=CODE_DIR / "results_noenv_cost",
                    help="arm without environmental lags (reported as a row of Table I)")
-    p.add_argument("--contrasts", type=Path,
-                   default=CODE_DIR / "results_env_contrast" / "env_contrasts_by_seed.csv",
-                   help="env_contrast.py output: paired contrasts of the lags against none")
+    p.add_argument("--block", type=Path,
+                   default=CODE_DIR / "results_block_contrast" / "block_contrasts.csv",
+                   help="block_contrast.py output for --results and --noenv")
+    p.add_argument("--block-robust", type=Path,
+                   default=CODE_DIR / "results_block_contrast" / "block_contrasts_ar.csv",
+                   help="block_contrast.py output for --robust")
     p.add_argument("--panel", type=Path, default=CODE_DIR / "panel_hospital_daily.csv")
+    p.add_argument("--assign", type=Path,
+                   default=CODE_DIR / "results_assignment" / "assignment_shares.csv",
+                   help="assignment_shares.py output")
+    p.add_argument("--scale", type=Path,
+                   default=CODE_DIR / "results_error_scale" / "error_scale.csv",
+                   help="error_scale.py output (WAPE, Poisson floor, winter)")
     p.add_argument("--fig", type=Path, default=CODE_DIR.parent / "figuras")
     p.add_argument("--tab", type=Path, default=CODE_DIR.parent / "secciones" / "tablas")
     p.add_argument("--docs", type=Path, default=CODE_DIR.parent / "docs",
@@ -527,10 +584,19 @@ def main():
     vals = Values()
 
     data_values(vals, args.panel)
+    if args.assign.exists():
+        assignment_values(vals, pd.read_csv(args.assign))
+    else:
+        print(f"no assignment shares in {args.assign}")
     tuning_values(vals, args.tune)
+    if args.scale.exists():
+        error_scale_values(vals, pd.read_csv(args.scale))
+    else:
+        print(f"no error scale in {args.scale}")
 
     metrics = pd.read_csv(args.results / "metrics.csv")
-    flags = sig_flags(pd.read_csv(args.results / "bootstrap_ci.csv"))
+    block = pd.read_csv(args.block)
+    flags = block_flags(block)
     accuracy = metrics
     if (args.noenv / "metrics.csv").exists():
         noenv = pd.read_csv(args.noenv / "metrics.csv")
@@ -538,10 +604,8 @@ def main():
         if NOENV not in set(noenv["condition"]):
             noenv["condition"] = noenv["condition"].replace({"raw": NOENV})
         noenv = noenv[(noenv["condition"] == NOENV) & noenv["model"].isin(MODELS)]
-        contrasts = pd.read_csv(args.contrasts)
         accuracy = pd.concat([metrics, noenv], ignore_index=True)
-        flags = pd.concat([flags, noenv_flags(contrasts)])
-        noenv_values(vals, noenv, metrics, contrasts)
+        noenv_values(vals, noenv, metrics, block)
     else:
         print(f"no no-environment arm in {args.noenv}")
     accuracy_values(vals, accuracy, flags, "pca")
@@ -551,12 +615,11 @@ def main():
     tab_search(vals, args.tab)
     tab_selected(vals, args.tune, args.tune_noenv, args.tab)
     tab_cost(accuracy, args.tab)
-    fig_delta(pd.read_csv(args.results / "seed_summary.csv"), args.fig, args.docs)
+    fig_delta(block, args.fig, args.docs)
 
     if (args.robust / "metrics.csv").exists():
         rm = pd.read_csv(args.robust / "metrics.csv")
-        accuracy_values(vals, rm, sig_flags(pd.read_csv(args.robust / "bootstrap_ci.csv")),
-                        "pca", prefix="r")
+        accuracy_values(vals, rm, block_flags(pd.read_csv(args.block_robust)), "pca", prefix="r")
         rfit = rm[rm["model"].isin(MODELS)].groupby(["fold", "condition"]).mean(numeric_only=True)
         for (fold, cond), row in rfit.iterrows():
             vals[f"rfit-{fold}-{cond}"] = f(row["fit_time_stack_s"], 0)

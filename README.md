@@ -22,9 +22,10 @@ emergency visits more accurate, and what do they cost to train and serve?**
 ---
 
 > [!NOTE]
-> **In short.** Dropping the 350 lagged environmental readings did not make any model less
-> accurate: the lowest 2025 error (MAE 4.96 visits per hospital-day) came from XGBoost without
-> them, and no 95 % interval allowed a gain from the lags above 0.05 visits. The lags raised the
+> **In short.** Without the 350 lagged environmental readings every model kept at least 80 % of
+> the gain of the same model with them over a 7-day mean. The lowest 2025 error (MAE 4.96 visits
+> per hospital-day) came from XGBoost without them, and no 95 % interval allowed a gain from the
+> lags above about 0.06 visits. The lags raised the
 > error of a Poisson GLM (5.10 → 5.27); PCA with 80 % of their variance brought it back to 5.08
 > and cut training time by 91 %, and dropping them cut it by 96 %. Every model forecasts a day of
 > 24 hospitals in ≤ 53.3 ms on a 15 W laptop processor.
@@ -50,7 +51,7 @@ flowchart LR
     D --> E["Past visits + calendar<br/>+ 350 environmental lags"]
     E --> F{"Environmental input<br/>none · 350 lags · PCA 80–99 %"}
     F --> G["Poisson GLM · RF<br/>XGBoost · Stacking"]
-    G --> H["Accuracy<br/>MAE, paired bootstrap"]
+    G --> H["Accuracy<br/>MAE, 7-day block bootstrap"]
     G --> I["Cost<br/>server · 15 W laptop"]
     G --> J["Model reduction<br/>fold · truncate"]
 ```
@@ -64,13 +65,13 @@ flowchart LR
 | 🌦️ **Input conditions** | no environmental lags · 350 lags · PCA with 80 / 90 / 95 / 99 % of the variance |
 | 🔧 **Tuning** | random search per condition, the same 25 configurations in every condition |
 | 📏 **Reference** | naive forecasts (previous day, same weekday, 7-day mean) |
-| 🎲 **Uncertainty** | 3 seeds × day-level paired bootstrap (1,000 replicates) |
+| 🎲 **Uncertainty** | errors averaged over 3 seeds, paired bootstrap of 7-day blocks (2,000 replicates) |
 
 ## Key results
 
 | | Finding | Evidence (test 2025) |
 |:-:|---|---|
-| ➖ | The environmental lags add no accuracy | no model lost accuracy consistently without them; no 95 % interval allows a gain above **0.05** visits |
+| ➖ | The environmental lags add no accuracy | every model keeps ≥ **80 %** of its gain over the 7-day mean without them (16 of 16 retention tests, 2024 and 2025); no 95 % interval allows a gain above about **0.06** visits |
 | ✅ | Every model beats the 7-day mean | best MAE **4.96** (XGBoost without the lags) vs **5.50** (−9.9 %) |
 | 📉 | The lags hurt the linear model; PCA repairs it | Poisson GLM MAE **5.10** without the lags, **5.27** with them, **5.08** with PCA at 80 % |
 | 🌳 | PCA does not improve tree models | RF and XGBoost unchanged at 80–90 %, worse at 99 % |
@@ -84,7 +85,7 @@ flowchart LR
     <td width="50%"><img src="docs/model_reduction.png" alt="MAE against serialized size of truncated random forests and XGBoost"></td>
   </tr>
   <tr>
-    <td><em>Change in MAE when the 350 lags are replaced by principal components (negative: PCA helps). Mean ± SD over three seeds.</em></td>
+    <td><em>Change in MAE when the 350 lags are replaced by principal components (negative: PCA helps). Mean over three seeds with 95 % block-bootstrap intervals.</em></td>
     <td><em>MAE against model size when RF and XGBoost keep only their first trees (seed 42). The folded GLM, at 3.1 kB, lies off the axis.</em></td>
   </tr>
 </table>
@@ -108,7 +109,10 @@ pca_lags/
     ├── features.py                # environmental lags, autoregressive and calendar inputs
     ├── tune.py                    # hyperparameter search (train 2022, validate 2023)
     ├── pca_pipeline.py            # experiments, bootstrap, cost measurements
-    ├── env_contrast.py            # paired contrasts: 350 lags against no environmental lags
+    ├── block_contrast.py          # paired contrasts and retention test, 7-day block bootstrap
+    ├── error_scale.py             # relative error, Poisson noise floor, winter contrasts
+    ├── assignment_shares.py       # how readings were assigned to communes (needs a local database)
+    ├── reporting_delay.py         # hospitals missing from the daily DEIS dashboard snapshots
     ├── measure_inference.py       # latency and memory of one saved model
     ├── edge_benchmark.py          # the same measurements on another machine
     ├── compress_models.py         # folded GLM and truncated forests, no refitting
@@ -154,10 +158,12 @@ python pca_pipeline.py --experiment pca --params results_tune/tuned_params.json 
 # 3. the same models without the environmental lags (~20 min)
 python pca_pipeline.py --experiment pca --env none --params results_tune_noenv/tuned_params.json \
     --n-jobs 24 --keep-models test2025:42 --out results_noenv_cost
-# 4. paired contrasts of the lags against no lags (minutes)
-python env_contrast.py
-# 5. robustness check with default hyperparameters
+# 4. robustness check with default hyperparameters
 python pca_pipeline.py --experiment pca --n-jobs 24 --out results_ar
+# 5. paired contrasts, retention test and error scale, from the predictions (minutes)
+python block_contrast.py
+python block_contrast.py --with-lags results_ar --without-lags "" --name block_contrasts_ar
+python error_scale.py
 # 6. model reduction: folded GLM and truncated forests, from the models kept in step 2
 python compress_models.py --out results_compress
 ```
@@ -171,14 +177,16 @@ python compress_models.py --out results_compress
   of the included results used the re-keyed copy `results_noenv_cost/tuned_params_raw.json`.
   A fresh run of step 1 writes `raw` directly. If `--params` lacks the condition, the pipeline
   falls back to default hyperparameters.
-- Step 5 was originally run with a pipeline version without the GLM, so its stacked-ensemble
+- Step 4 was originally run with a pipeline version without the GLM, so its stacked-ensemble
   values differ with the current code. The paper uses only its RF and XGBoost values.
 - `pca_pipeline.py` also computes classification metrics on a per-hospital high-demand
   threshold (75th percentile of 2019), kept from an earlier version of the study; the paper
   reports regression metrics only. The threshold still selects the data: hospitals without
   2019 reports are left out.
-- Fitted models (~0.9 GB) and per-day predictions (~0.5 GB) are not versioned; the run
-  writes them again.
+- Fitted models (~0.9 GB) are not versioned; the run writes them again. The per-day predictions
+  behind the contrasts are included as compressed CSV files in `results_*/predictions/`, with
+  the needed columns and six significant digits, so step 5 also runs without refitting. A new
+  run writes uncompressed files next to them, and these take precedence.
 
 </details>
 
@@ -215,6 +223,11 @@ the study uses 2022–2025), built from public sources:
 | Chilean Meteorological Office | temperature, humidity, precipitation, wind, pressure, radiation, cloud cover |
 
 Counts are aggregated by hospital and day and contain no patient-level data.
+
+`code/results_reporting_delay/missing_by_age.csv` gives, for nine daily snapshots of the DEIS
+dashboard (9–17 December 2026), how many of the 24 hospitals had not yet reported each of the
+previous seven days. It holds counts only; the raw snapshots are not distributed.
+`python reporting_delay.py` summarises it.
 
 ## Citation
 
