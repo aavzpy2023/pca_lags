@@ -225,7 +225,7 @@ The memory of the loaded model did not follow the input width. The loaded RF occ
 
 On the laptop (conditions with the lags only), no model took more than \val{elatmax}~ms for a one-day forecast with one thread: with the uncompressed lags, \val{elat-raw-glm-t1}~ms with the GLM, \val{elat-raw-xgb-t1}~ms with XGBoost and \val{elat-raw-rf-t1}~ms with RF. PCA did not change latency, and more threads made it longer: for 24 rows, coordinating threads costs more than it saves (RF with the uncompressed lags: \val{elat-raw-rf-t2}~ms with two threads). The largest process, \val{eprocmaxmodel}, peaked at \val{eprocmax}~MB with interpreter and libraries.
 
-\subsection{Model reduction}
+\subsection{Post-training model reduction}
 Folding removed PCA from the GLM at no cost in accuracy: under every condition with the lags, the folded GLM holds \val{cglmparams} numbers ($2\times\val{cglminputs}+\val{nhosp}+1$), \val{cglmkb}~kB in 32-bit floats, and its forecasts were within \val{cglmdiff} visits of theirs. With $\tau=0.80$ it keeps its lower error (\val{cglmmae-pca_0.80} against \val{cglmmae-raw} with the uncompressed lags, seed 42).
 
 Truncation cost the random forest little accuracy (Fig.~\ref{fig:compress}): with the uncompressed lags, 50 of its 500 trees reached an MAE of \val{ctr-raw-rf-50-mae} (+\val{ctr-raw-rf-50-pct}\,\%) in \val{ctr-raw-rf-50-mb}~MB instead of \val{ctr-raw-rf-500-mb}~MB. XGBoost, with a learning rate of 0.02, degraded faster. The smallest tree model was the complete XGBoost selected for $\tau=0.99$ (\val{ctrfull-pca_0.99-xgb} trees of depth 4): \val{ctr-pca_0.99-xgb-106-mb}~MB, MAE \val{ctr-pca_0.99-xgb-106-mae}, below the complete forest with the uncompressed lags (\val{ctr-raw-rf-500-mae}).
